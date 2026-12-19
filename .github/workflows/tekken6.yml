@@ -40,12 +40,23 @@
 #     menjadi "Made by Wappykuy"; CHAT GLOBAL di menu utama (+ layar penuh);
 #     semua penyimpanan lokal (SharedPreferences) diganti Firebase Cloud
 #     Firestore (project tekken6mobile-1270f, dari google-services.json).
+#   - V1.0.3: chat pindah ke menu sendiri "TEKKEN6 MOBILE COMMUNITY" yang wajib
+#     login (username + password, atau akun Google); menu Application Update di
+#     pojok kanan atas (di bawah ikon gear) untuk unduh & pasang versi terbaru;
+#     PANEL ADMIN khusus akun Wappykuy: daftar user aktif (bulatan hijau =
+#     online, abu-abu = offline) dan TAMBAH UPDATE (pilih APK, isi version
+#     number + keterangan wajib, lalu publish). File update disimpan di
+#     Firestore (koleksi app_updates) dalam potongan 750 KB.
 #
 #  Firebase (WAJIB sekali saja di https://console.firebase.google.com):
 #   - Project tekken6mobile-1270f > Firestore Database sudah dibuat.
 #   - Firestore > Rules: tempel isi _t6tools/firestore.rules (ada di workflow
 #     ini, cari T6_FIRESTORE_RULES_EOF) lalu Publish. Rules "test mode" bawaan
 #     kedaluwarsa setelah 30 hari dan chat akan berhenti kalau tidak diganti.
+#   - Authentication > Sign-in method: aktifkan "Email/Password" dan "Google".
+#   - Project settings > aplikasi Android com.tekken6.launcher: tambahkan sidik
+#     jari SHA-1 & SHA-256 APK (wajib untuk Login Google, kalau tidak muncul
+#     error kode 10).
 #
 #  PPSSPP berlisensi GPLv2: kalau APK hasil build ini kamu bagikan ke orang
 #  lain, sumber (workflow ini + kode di dalamnya) juga harus dibuka.
@@ -81,7 +92,7 @@ env:
   TEKKEN_IDS: ${{ inputs.tekken_ids || 'ULUS10466' }}
   PUBLISH_RELEASE: ${{ inputs.publish_release || 'yes' }}
   # Versi aplikasi (tampil di pojok kiri bawah). Naik satu angka tiap ada fitur baru.
-  APP_VERSION: "1.0.2"
+  APP_VERSION: "1.0.3"
 
 jobs:
   build:
@@ -200,7 +211,7 @@ jobs:
               private GameVerifier() {}
 
               /** Diisi saat build oleh workflow (variabel TEKKEN_IDS). */
-              static final String[] ALLOWED_IDS = { @@ALLOWED_IDS@@ };
+              static final String[] ALLOWED_IDS = { "ULUS10466" };
 
               /** Sumber data dengan akses acak (posisi absolut). */
               interface Source {
@@ -3665,9 +3676,10 @@ jobs:
                       }
 
                       @Override public void onActivityCreated(Activity a, Bundle b) {}
-                      @Override public void onActivityStarted(Activity a) {}
+                      // status online untuk panel admin (launcher maupun game)
+                      @Override public void onActivityStarted(Activity a) { Presence.activityStarted(a); }
                       @Override public void onActivityPaused(Activity a) {}
-                      @Override public void onActivityStopped(Activity a) {}
+                      @Override public void onActivityStopped(Activity a) { Presence.activityStopped(); }
                       @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
                   });
               }
@@ -4246,7 +4258,7 @@ jobs:
           import java.nio.channels.FileChannel;
           import java.nio.charset.Charset;
 
-          /** Launcher buatan sendiri: pilih ISO/CSO Tekken 6, atur resolusi, chat global, lalu mainkan. Data di Firebase. */
+          /** Launcher buatan sendiri: pilih ISO/CSO Tekken 6, atur resolusi, komunitas, update, lalu mainkan. Data di Firebase. */
           public class LauncherActivity extends Activity {
               private static final int REQ_PICK = 4601;
 
@@ -4261,7 +4273,10 @@ jobs:
               private static boolean themeJustChosen;
               private int welcomeSel = Theme.HAND;
               private ScrollView welcomeScroll;
-              private ChatView chatView;
+              private MenuIcon updIcon, adminIcon;
+              private TextView communityWho;
+              private long lastUpdCheck;
+              private static boolean updNotified;
               private TextView tvConnect;
               private Bundle pendingState;
               private boolean resumed;
@@ -4427,7 +4442,7 @@ jobs:
                   t.setGravity(Gravity.CENTER);
                   root.addView(t);
                   TextView m = Ui.label(this, (err == null ? "Server tidak terjangkau." : err)
-                          + "\n\nSemua data aplikasi (tema, setelan, game terakhir, nama chat) disimpan di server Firebase, "
+                          + "\n\nSemua data aplikasi (tema, setelan, game terakhir, sesi login komunitas) disimpan di server Firebase, "
                           + "jadi aplikasi butuh internet.", 14, Ui.MUTED, false);
                   m.setGravity(Gravity.CENTER);
                   root.addView(m, mp(12));
@@ -4477,7 +4492,7 @@ jobs:
                           prefs.edit().remove("iso_uri").apply();
                       }
                   }
-                  if (resumed && chatView != null) chatView.resume();
+                  if (resumed) refreshCorner();
               }
 
               // ---------------------------------------------------------------------- UI
@@ -4503,7 +4518,7 @@ jobs:
                   // header
                   LinearLayout head = new LinearLayout(this);
                   head.setOrientation(LinearLayout.HORIZONTAL);
-                  head.setGravity(Gravity.CENTER_VERTICAL);
+                  head.setGravity(Gravity.TOP);
                   Ui.BadgeView badge = new Ui.BadgeView(this);
                   head.addView(badge, new LinearLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64)));
                   LinearLayout names = new LinearLayout(this);
@@ -4522,15 +4537,31 @@ jobs:
                   LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                   np.leftMargin = Ui.dp(this, 14);
                   head.addView(names, np);
-                  // tombol pengaturan di pojok kanan atas
+                  // pojok kanan atas: Pengaturan, di bawahnya Application Update, lalu Panel Admin (khusus admin)
+                  LinearLayout corner = new LinearLayout(this);
+                  corner.setOrientation(LinearLayout.VERTICAL);
+                  corner.setGravity(Gravity.CENTER_HORIZONTAL);
                   Ui.GearView gear = new Ui.GearView(this);
                   gear.setClickable(true);
                   gear.setContentDescription("Pengaturan");
                   gear.setOnClickListener(v -> openSettings());
-                  LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48));
+                  corner.addView(gear, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)));
+                  updIcon = new MenuIcon(this, MenuIcon.UPDATE);
+                  updIcon.setContentDescription("Application Update");
+                  updIcon.setOnClickListener(v -> open(UpdateActivity.class));
+                  corner.addView(updIcon, cornerLp());
+                  corner.addView(cornerCaption("UPDATE"));
+                  adminIcon = new MenuIcon(this, MenuIcon.ADMIN);
+                  adminIcon.setContentDescription("Panel Admin");
+                  adminIcon.setOnClickListener(v -> open(AdminActivity.class));
+                  corner.addView(adminIcon, cornerLp());
+                  TextView adminCap = cornerCaption("ADMIN");
+                  corner.addView(adminCap);
+                  adminIcon.setTag(adminCap);
+                  LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                   gp.gravity = Gravity.TOP;
                   head.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-                  head.addView(gear, gp);
+                  head.addView(corner, gp);
                   root.addView(head);
 
                   // kartu game
@@ -4566,12 +4597,27 @@ jobs:
                   btnPlay.setOnClickListener(v -> play());
                   root.addView(btnPlay, mp(22));
 
-                  // chat global (Firebase Cloud Firestore)
-                  LinearLayout chatCard = card();
-                  chatView = new ChatView(this, true, this::openChat);
-                  chatCard.addView(chatView);
-                  Ui.tilt(chatCard, 0.4f);
-                  root.addView(chatCard, mp(22));
+                  // menu komunitas (chat global, wajib login)
+                  LinearLayout com = card();
+                  com.setOrientation(LinearLayout.HORIZONTAL);
+                  com.setGravity(Gravity.CENTER_VERTICAL);
+                  MenuIcon chatIcon = new MenuIcon(this, MenuIcon.CHAT);
+                  chatIcon.setClickable(false);
+                  com.addView(chatIcon, new LinearLayout.LayoutParams(Ui.dp(this, 56), Ui.dp(this, 56)));
+                  LinearLayout ct = new LinearLayout(this);
+                  ct.setOrientation(LinearLayout.VERTICAL);
+                  TextView cTitle = Ui.title(this, "TEKKEN6 MOBILE COMMUNITY", 19, Ui.TEXT);
+                  ct.addView(cTitle);
+                  communityWho = Ui.label(this, "", 12, Ui.MUTED, false);
+                  ct.addView(communityWho, mp(3));
+                  LinearLayout.LayoutParams ctp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  ctp.leftMargin = Ui.dp(this, 14);
+                  com.addView(ct, ctp);
+                  com.addView(Ui.label(this, "›", 30, Ui.TEXT, true));
+                  com.setClickable(true);
+                  com.setOnClickListener(v -> open(CommunityActivity.class));
+                  Ui.tilt(com, 0.4f);
+                  root.addView(com, mp(22));
 
                   TextView foot = Ui.label(this,
                           "Hanya menjalankan Tekken 6 (ID: " + allowedIds() + ").\nFile game harus kamu sediakan sendiri.",
@@ -4628,16 +4674,52 @@ jobs:
                   return p;
               }
 
-              private void openChat() {
-                  startActivity(new Intent(this, ChatActivity.class));
+              private void open(Class<?> c) {
+                  startActivity(new Intent(this, c));
                   overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+              }
+
+              private LinearLayout.LayoutParams cornerLp() {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44));
+                  p.topMargin = Ui.dp(this, 8);
+                  return p;
+              }
+
+              private TextView cornerCaption(String s) {
+                  TextView t = Ui.label(this, s, 9, Ui.MUTED, true);
+                  t.setLetterSpacing(0.08f);
+                  t.setGravity(Gravity.CENTER);
+                  return t;
+              }
+
+              /** Perbarui ikon pojok kanan atas + info akun di kartu komunitas. */
+              private void refreshCorner() {
+                  if (adminIcon == null) return;
+                  Auth.init(this);
+                  boolean admin = Auth.isAdmin();
+                  adminIcon.setVisibility(admin ? View.VISIBLE : View.GONE);
+                  ((View) adminIcon.getTag()).setVisibility(admin ? View.VISIBLE : View.GONE);
+                  communityWho.setText(Auth.signedIn() ? "Chat global  •  masuk sebagai " + Auth.name() + (admin ? " (admin)" : "")
+                          : "Chat global semua pemain  •  login dengan username atau Google");
+                  long now = android.os.SystemClock.elapsedRealtime();
+                  if (lastUpdCheck != 0 && now - lastUpdCheck < 60000) return;
+                  lastUpdCheck = now;
+                  new Thread(() -> {
+                      final boolean n = UpdateActivity.hasNewer();
+                      runOnUiThread(() -> {
+                          if (updIcon != null) updIcon.setDot(n);
+                          if (n && !updNotified && !isFinishing()) {
+                              updNotified = true;
+                              Notif.info(this, "Update tersedia", "Versi baru Tekken 6 Launcher siap. Ketuk ikon UPDATE di pojok kanan atas.");
+                          }
+                      });
+                  }).start();
               }
 
               @Override
               protected void onPause() {
                   super.onPause();
                   resumed = false;
-                  if (chatView != null) chatView.pause();
               }
 
               private void openSettings() {
@@ -4656,7 +4738,7 @@ jobs:
                       return;
                   }
                   tvSummary.setText(Settings.summary(prefs));
-                  if (chatView != null) chatView.resume();
+                  refreshCorner();
                   // ambil ulang dari server (misal setelan kontrol diubah dari menu pause di dalam game)
                   if (android.os.SystemClock.elapsedRealtime() - cp.loadedAt() > 3000) cp.load((ok, err) -> {
                       if (!ok || isFinishing() || tvSummary == null) return;
@@ -4798,6 +4880,7 @@ jobs:
                       i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                       i.putExtra(CloudPrefs.EXTRA_SNAPSHOT, CloudPrefs.get(this).snapshot());
                       i.putExtra(PpssppActivity.ARGS_EXTRA_KEY, "--pause-menu-exit --memstick=" + mem.getAbsolutePath());
+                      Presence.handoff = true; // pindah ke game: tetap dihitung online
                       startActivity(i);
                   } catch (Exception e) {
                       Notif.err(this, "Gagal memulai game", String.valueOf(e.getMessage()));
@@ -4846,6 +4929,12 @@ jobs:
               static final String PROJECT = "@@FB_PROJECT_ID@@";
               static final String API_KEY = "@@FB_API_KEY@@";
               static final String APP_ID = "@@FB_APP_ID@@";
+              /** OAuth Web Client ID (Google Sign-In) - dari google-services.json / Firebase Auth. */
+              static final String WEB_CLIENT_ID = "@@FB_WEB_CLIENT_ID@@";
+              /** Akun admin (username Wappykuy). Hak admin juga dicek di Rules Firestore lewat email ini. */
+              static final String ADMIN_USERNAME = "wappykuy";
+              static final String USER_DOMAIN = "@tekken6mobile.app";
+              static final String ADMIN_EMAIL = ADMIN_USERNAME + USER_DOMAIN;
 
               static final String ROOT = "projects/" + PROJECT + "/databases/(default)/documents";
               static final String BASE = "https://firestore.googleapis.com/v1/" + ROOT;
@@ -4919,23 +5008,37 @@ jobs:
                   return http("POST", BASE + op, json);
               }
 
+              /** Request Firestore dengan token login (Authorization: Bearer). token boleh null. */
+              static Res get(String path, String token) {
+                  return http("GET", BASE + "/" + path, null, token, null);
+              }
+
+              static Res post(String op, String json, String token) {
+                  return http("POST", BASE + op, json, token, null);
+              }
+
               static Res http(String method, String url, String body) {
+                  return http(method, url, body, null, null);
+              }
+
+              static Res http(String method, String url, String body, String token, String contentType) {
                   HttpURLConnection con = null;
                   try {
                       String u = url + (url.indexOf('?') >= 0 ? "&" : "?") + "key=" + API_KEY;
                       con = (HttpURLConnection) new URL(u).openConnection();
                       con.setConnectTimeout(8000);
-                      con.setReadTimeout(10000);
+                      con.setReadTimeout(30000);
                       con.setUseCaches(false);
                       con.setRequestMethod(method);
                       con.setRequestProperty("Accept", "application/json");
                       if (pkg != null) con.setRequestProperty("X-Android-Package", pkg);
                       if (cert != null) con.setRequestProperty("X-Android-Cert", cert);
                       if (APP_ID.length() > 0) con.setRequestProperty("X-Firebase-GMPID", APP_ID);
+                      if (token != null) con.setRequestProperty("Authorization", "Bearer " + token);
                       if (body != null) {
                           byte[] b = body.getBytes(UTF8);
                           con.setDoOutput(true);
-                          con.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                          con.setRequestProperty("Content-Type", contentType != null ? contentType : "application/json; charset=utf-8");
                           con.setFixedLengthStreamingMode(b.length);
                           try (OutputStream o = con.getOutputStream()) {
                               o.write(b);
@@ -4965,7 +5068,8 @@ jobs:
               /** Pesan error singkat berbahasa Indonesia untuk ditampilkan ke pengguna. */
               static String explain(Res r) {
                   if (r == null || r.code == -1) return "Tidak ada koneksi internet / server tidak terjangkau.";
-                  if (r.code == 403) return "Akses ditolak server (cek Rules Firestore di Firebase Console).";
+                  if (r.code == 401) return "Sesi login berakhir. Silakan login lagi.";
+                  if (r.code == 403) return "Akses ditolak server (cek Rules Firestore / login).";
                   if (r.code == 404) return "Database Firestore belum dibuat di Firebase Console.";
                   if (r.code == 429) return "Server sedang sibuk (kuota). Coba lagi sebentar.";
                   if (r.code >= 500) return "Server Firebase sedang bermasalah (" + r.code + ").";
@@ -5527,7 +5631,6 @@ jobs:
                   return inst;
               }
 
-              final String myUid;
               private final Handler bg, main = new Handler(Looper.getMainLooper());
               private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
               // hanya diakses di thread bg
@@ -5543,11 +5646,16 @@ jobs:
               private final Runnable poll = this::pollOnce;
 
               private ChatClient(Context app) {
-                  Cloud.init(app);
-                  myUid = Cloud.deviceKey(app);
+                  Auth.init(app);
                   HandlerThread t = new HandlerThread("t6-chat");
                   t.start();
                   bg = new Handler(t.getLooper());
+              }
+
+              /** uid akun yang sedang login (pesan milik sendiri tampil di kanan). */
+              String myUid() {
+                  String u = Auth.uid();
+                  return u == null ? "" : u;
               }
 
               // ------------------------------------------------------------- berlangganan
@@ -5587,7 +5695,8 @@ jobs:
                           q.put("orderBy", new JSONArray().put(new JSONObject().put("field", ts).put("direction", "ASCENDING")));
                           q.put("limit", PAGE);
                       }
-                      r = Cloud.post(":runQuery", new JSONObject().put("structuredQuery", q).toString());
+                      String tok = Auth.token();
+                      r = tok == null ? new Cloud.Res(Auth.signedIn() ? -1 : 401, "") : Cloud.post(":runQuery", new JSONObject().put("structuredQuery", q).toString(), tok);
                   } catch (Exception e) {
                       r = new Cloud.Res(-1, String.valueOf(e.getMessage()));
                   }
@@ -5670,15 +5779,15 @@ jobs:
               // ------------------------------------------------------------------ kirim
 
               /** @return null kalau pesan diproses, atau alasan penolakan. */
-              String send(String name, String text) {
+              String send(String text) {
                   text = clean(text, MAX_LEN, true);
-                  name = clean(name, NAME_MAX, false);
+                  if (!Auth.signedIn()) return "Silakan login dulu.";
+                  String name = Auth.name();
                   if (text.isEmpty()) return "Pesan masih kosong.";
-                  if (name.length() < NAME_MIN) return "Nama minimal " + NAME_MIN + " huruf.";
                   long now = SystemClock.elapsedRealtime();
                   if (now - lastSend < MIN_GAP_MS) return "Pelan-pelan, tunggu sebentar sebelum kirim lagi.";
                   lastSend = now;
-                  final Msg m = new Msg(newId(), name, text, myUid, System.currentTimeMillis(), true, false);
+                  final Msg m = new Msg(newId(), name, text, Auth.uid(), System.currentTimeMillis(), true, false);
                   bg.post(() -> {
                       byId.put(m.id, m);
                       publish();
@@ -5718,7 +5827,8 @@ jobs:
                               .put("update", new JSONObject().put("name", Cloud.ROOT + "/" + COLL + "/" + m.id).put("fields", fields))
                               .put("updateTransforms", new JSONArray().put(new JSONObject().put("fieldPath", "ts").put("setToServerValue", "REQUEST_TIME")))
                               .put("currentDocument", new JSONObject().put("exists", false));
-                      r = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString());
+                      String tok = Auth.token();
+                      r = tok == null ? new Cloud.Res(Auth.signedIn() ? -1 : 401, "") : Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString(), tok);
                   } catch (Exception e) {
                       r = new Cloud.Res(-1, String.valueOf(e.getMessage()));
                   }
@@ -5749,6 +5859,24 @@ jobs:
                       error = Cloud.explain(r);
                       publish();
                   }
+              }
+
+              /** Admin: hapus pesan dari server. */
+              void delete(final Msg m, final Runnable onFail) {
+                  bg.post(() -> {
+                      Cloud.Res r;
+                      try {
+                          String tok = Auth.token();
+                          r = tok == null ? new Cloud.Res(401, "") : Cloud.post(":commit", new JSONObject().put("writes",
+                                  new JSONArray().put(new JSONObject().put("delete", Cloud.ROOT + "/" + COLL + "/" + m.id))).toString(), tok);
+                      } catch (Exception e) {
+                          r = new Cloud.Res(-1, "");
+                      }
+                      if (r.ok()) {
+                          byId.remove(m.id);
+                          publish();
+                      } else if (onFail != null) main.post(onFail);
+                  });
               }
 
               private String newId() {
@@ -5808,32 +5936,29 @@ jobs:
           import java.util.Locale;
 
           /**
-           * Panel chat global (dipakai di menu utama dalam mode ringkas, dan di ChatActivity layar penuh).
+           * Panel chat global layar penuh (dipakai di CommunityActivity). Nama pengirim = username akun yang login.
            * Mengikuti tema aktif (Hand-drawn / Liquid Glass / Aurora).
            */
           final class ChatView extends LinearLayout implements ChatClient.Listener {
               static final String KEY_NAME = "chat_name";
 
               private final Activity act;
-              private final boolean compact;
+              private static final boolean compact = false;
               private final ChatClient chat;
-              private final SharedPreferences prefs;
               private final ScrollView list;
               private final LinearLayout items;
-              private final TextView status, nameTv, empty;
+              private final TextView status, empty;
               private final EditText input;
               private boolean listening, firstFill = true, scrollAfterSend;
               private String lastSig = "";
 
-              ChatView(Activity a, boolean compact, Runnable onExpand) {
+              ChatView(Activity a) {
                   super(a);
                   this.act = a;
-                  this.compact = compact;
                   this.chat = ChatClient.get(a);
-                  this.prefs = Settings.prefs(a);
                   setOrientation(VERTICAL);
 
-                  // --- kepala: judul + status koneksi + tombol perbesar
+                  // --- kepala: judul + status koneksi
                   LinearLayout head = new LinearLayout(a);
                   head.setGravity(Gravity.CENTER_VERTICAL);
                   head.addView(LauncherActivity.section(a, "CHAT GLOBAL"));
@@ -5841,21 +5966,7 @@ jobs:
                   LayoutParams sp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                   sp.leftMargin = Ui.dp(a, 10);
                   head.addView(status, sp);
-                  if (onExpand != null) {
-                      TextView ex = Ui.label(a, "PERBESAR  ⤢", 12, Ui.BLUE, true);
-                      ex.setPadding(Ui.dp(a, 8), Ui.dp(a, 6), Ui.dp(a, 2), Ui.dp(a, 6));
-                      ex.setClickable(true);
-                      ex.setOnClickListener(v -> onExpand.run());
-                      head.addView(ex);
-                  }
                   addView(head);
-
-                  nameTv = Ui.label(a, "", 13, Ui.MUTED, false);
-                  nameTv.setClickable(true);
-                  nameTv.setPadding(0, Ui.dp(a, 6), 0, Ui.dp(a, 4));
-                  nameTv.setOnClickListener(v -> editName());
-                  addView(nameTv);
-                  refreshName();
 
                   // --- daftar pesan
                   list = new ScrollView(a);
@@ -5930,7 +6041,6 @@ jobs:
               void resume() {
                   if (listening) return;
                   listening = true;
-                  refreshName();
                   chat.listen(this);
               }
 
@@ -5941,52 +6051,10 @@ jobs:
                   chat.unlisten(this);
               }
 
-              // ---------------------------------------------------------------------- nama
-
-              String myName() {
-                  String n = ChatClient.clean(prefs.getString(KEY_NAME, null), ChatClient.NAME_MAX, false);
-                  if (n.length() < ChatClient.NAME_MIN) n = "Player-" + chat.myUid.substring(0, 4).toUpperCase(Locale.US);
-                  return n;
-              }
-
-              private void refreshName() {
-                  nameTv.setText("Nama kamu: " + myName() + "   ✎ ubah");
-              }
-
-              private void editName() {
-                  final EditText e = new EditText(act);
-                  e.setText(myName());
-                  e.setSelectAllOnFocus(true);
-                  e.setSingleLine(true);
-                  e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ChatClient.NAME_MAX)});
-                  int p = Ui.dp(act, 20);
-                  LinearLayout box = new LinearLayout(act);
-                  box.setPadding(p, Ui.dp(act, 8), p, 0);
-                  box.addView(e, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                  @SuppressWarnings("deprecation")
-                  int th = Theme.cur.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT;
-                  new AlertDialog.Builder(act, th)
-                          .setTitle("Nama di chat global")
-                          .setMessage("2-" + ChatClient.NAME_MAX + " huruf. Nama ini terlihat oleh semua pemain.")
-                          .setView(box)
-                          .setPositiveButton("Simpan", (d, w) -> {
-                              String n = ChatClient.clean(e.getText().toString(), ChatClient.NAME_MAX, false);
-                              if (n.length() < ChatClient.NAME_MIN) {
-                                  Notif.warn(act, "Nama terlalu pendek", "Minimal " + ChatClient.NAME_MIN + " huruf.");
-                                  return;
-                              }
-                              prefs.edit().putString(KEY_NAME, n).apply();
-                              refreshName();
-                              Notif.ok(act, "Nama disimpan", "Sekarang kamu tampil sebagai " + n + ".");
-                          })
-                          .setNegativeButton("Batal", null)
-                          .show();
-              }
-
               // --------------------------------------------------------------------- kirim
 
               private void send() {
-                  String err = chat.send(myName(), input.getText().toString());
+                  String err = chat.send(input.getText().toString());
                   if (err != null) {
                       if (!input.getText().toString().trim().isEmpty()) Notif.warn(act, "Belum terkirim", err);
                       return;
@@ -6053,7 +6121,7 @@ jobs:
 
               private View bubble(final ChatClient.Msg m) {
                   android.content.Context c = getContext();
-                  boolean mine = chat.myUid.equals(m.uid);
+                  boolean mine = chat.myUid().equals(m.uid);
                   LinearLayout row = new LinearLayout(c);
                   row.setGravity(mine ? Gravity.END : Gravity.START);
                   row.setPadding(0, Ui.dp(c, 3), 0, Ui.dp(c, 3));
@@ -6090,6 +6158,19 @@ jobs:
                           chat.discard(m);
                           return true;
                       });
+                  } else if (!m.pending && Auth.isAdmin()) {
+                      // admin: tekan lama untuk menghapus pesan
+                      b.setOnLongClickListener(v -> {
+                          @SuppressWarnings("deprecation")
+                          int th = Theme.cur.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT;
+                          new AlertDialog.Builder(act, th)
+                                  .setTitle("Hapus pesan?")
+                                  .setMessage(m.name + ": " + m.text)
+                                  .setPositiveButton("Hapus", (d, w) -> chat.delete(m, () -> Notif.err(act, "Gagal menghapus", "Periksa koneksi / Rules Firestore.")))
+                                  .setNegativeButton("Batal", null)
+                                  .show();
+                          return true;
+                      });
                   }
                   row.addView(b, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                   return row;
@@ -6105,67 +6186,890 @@ jobs:
           }
           T6_CHATVIEW_EOF
 
-          cat > $D/ChatActivity.java <<'T6_CHATACTIVITY_EOF'
+          cat > $D/AdminActivity.java <<'T6_ADMINACTIVITY_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.OpenableColumns;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.TextWatcher;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.File;
+
+          /** Panel admin (khusus akun Wappykuy): 1) user aktif  2) tambah update aplikasi. */
+          public class AdminActivity extends Activity {
+              private static final int RC_APK = 51;
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private boolean resumed;
+
+              private TextView tabUsers, tabUpdate;
+              private LinearLayout usersPane, updatePane, usersList;
+              private TextView usersInfo;
+
+              private File apk;
+              private String apkName;
+              private TextView fileInfo, publish, err;
+              private EditText version, notes;
+              private ProgressBar bar;
+              private boolean uploading;
+
+              private final Runnable refresh = new Runnable() {
+                  @Override
+                  public void run() {
+                      loadUsers();
+                      if (resumed) main.postDelayed(this, 10000);
+                  }
+              };
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (!Screen.ready(this)) return;
+                  if (!Auth.isAdmin()) {
+                      Notif.err(this, "Khusus admin", "Login sebagai admin di menu komunitas dulu.");
+                      finish();
+                      return;
+                  }
+                  LinearLayout root = Screen.root(this);
+                  root.addView(Screen.header(this, "PANEL ADMIN"));
+
+                  LinearLayout tabs = new LinearLayout(this);
+                  tabUsers = Ui.button(this, "USER AKTIF", Ui.RED, Ui.ON_RED, 0);
+                  tabUpdate = Ui.button(this, "TAMBAH UPDATE", Ui.SOFT, Ui.TEXT, 0);
+                  tabs.addView(tabUsers, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  t2.leftMargin = Ui.dp(this, 10);
+                  tabs.addView(tabUpdate, t2);
+                  tabUsers.setOnClickListener(v -> tab(false));
+                  tabUpdate.setOnClickListener(v -> tab(true));
+                  root.addView(tabs, Screen.mp(this, 12));
+
+                  // --- 1. user aktif
+                  usersPane = new LinearLayout(this);
+                  usersPane.setOrientation(LinearLayout.VERTICAL);
+                  usersInfo = Ui.label(this, "Memuat...", 13, Ui.MUTED, true);
+                  usersPane.addView(usersInfo, Screen.mp(this, 4));
+                  LinearLayout uc = Screen.card(this);
+                  usersList = new LinearLayout(this);
+                  usersList.setOrientation(LinearLayout.VERTICAL);
+                  uc.addView(usersList);
+                  usersPane.addView(uc, Screen.mp(this, 10));
+                  usersPane.addView(Ui.label(this, "Hijau = sedang membuka aplikasi. Abu-abu = offline (tidak ada di aplikasi). Diperbarui otomatis tiap 10 detik.",
+                          12, Ui.MUTED, false), Screen.mp(this, 10));
+
+                  // --- 2. tambah update
+                  updatePane = new LinearLayout(this);
+                  updatePane.setOrientation(LinearLayout.VERTICAL);
+                  LinearLayout c = Screen.card(this);
+                  c.addView(LauncherActivity.section(this, "1. FILE APLIKASI"));
+                  fileInfo = Ui.label(this, "Belum ada file dipilih. Pilih APK Tekken6 Launcher terbaru.", 14, Ui.TEXT, false);
+                  c.addView(fileInfo, Screen.mp(this, 8));
+                  TextView pick = Ui.button(this, "PILIH FILE APK", Ui.SOFT, Ui.TEXT, 0);
+                  pick.setOnClickListener(v -> pickApk());
+                  c.addView(pick, Screen.mp(this, 10));
+                  c.addView(LauncherActivity.section(this, "2. VERSION NUMBER (WAJIB)"), Screen.mp(this, 18));
+                  version = Screen.field(this, "contoh: 1.0.4", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, false);
+                  c.addView(version, Screen.mp(this, 6));
+                  c.addView(LauncherActivity.section(this, "3. KETERANGAN UPDATE (WAJIB)"), Screen.mp(this, 18));
+                  notes = Screen.field(this, "Apa saja yang baru di versi ini...", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, true);
+                  notes.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)});
+                  c.addView(notes, Screen.mp(this, 6));
+                  err = Ui.label(this, "", 13, Ui.RED, true);
+                  c.addView(err, Screen.mp(this, 10));
+                  bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  bar.setMax(1000);
+                  bar.setVisibility(View.GONE);
+                  c.addView(bar, Screen.mp(this, 8));
+                  publish = Ui.button(this, "PUBLISH", Ui.RED, Ui.ON_RED, 0);
+                  publish.setTypeface(Ui.marker(this));
+                  publish.setTextSize(19);
+                  publish.setMinHeight(Ui.dp(this, 54));
+                  publish.setOnClickListener(v -> confirmPublish());
+                  c.addView(publish, Screen.mp(this, 10));
+                  updatePane.addView(c, Screen.mp(this, 4));
+                  updatePane.addView(Ui.label(this, "Setelah dipublish, update langsung muncul di menu Application Update semua pemain. "
+                          + "APK harus ditandatangani kunci yang sama dan memakai versi lebih tinggi supaya bisa dipasang di atas versi lama.",
+                          12, Ui.MUTED, false), Screen.mp(this, 10));
+
+                  TextWatcher w = new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c2) {}
+                      @Override public void onTextChanged(CharSequence s, int a, int b2, int c2) {}
+                      @Override public void afterTextChanged(Editable s) { validate(); }
+                  };
+                  version.addTextChangedListener(w);
+                  notes.addTextChangedListener(w);
+
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  col.addView(usersPane);
+                  col.addView(updatePane);
+                  root.addView(Screen.scroll(this, col), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(root);
+                  tab(b != null && b.getBoolean("upd"));
+                  validate();
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle out) {
+                  super.onSaveInstanceState(out);
+                  out.putBoolean("upd", updatePane != null && updatePane.getVisibility() == View.VISIBLE);
+              }
+
+              private void tab(boolean upd) {
+                  usersPane.setVisibility(upd ? View.GONE : View.VISIBLE);
+                  updatePane.setVisibility(upd ? View.VISIBLE : View.GONE);
+                  style(tabUsers, !upd);
+                  style(tabUpdate, upd);
+              }
+
+              private void style(TextView t, boolean on) {
+                  t.setBackground(Ui.round(on ? Ui.RED : Ui.SOFT, Ui.dp(this, 12), Ui.hand() ? Ui.dp(this, 2) : 0, Ui.INK));
+                  t.setTextColor(on ? Ui.ON_RED : Ui.TEXT);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (usersList == null) return;
+                  resumed = true;
+                  main.removeCallbacks(refresh);
+                  main.post(refresh);
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  resumed = false;
+                  main.removeCallbacks(refresh);
+              }
+
+              // ------------------------------------------------------------ user aktif
+
+              private static final class U {
+                  String name, provider, version;
+                  long lastSeen;
+                  boolean online;
+              }
+
+              private void loadUsers() {
+                  new Thread(() -> {
+                      java.util.ArrayList<U> out = new java.util.ArrayList<>();
+                      String error = null;
+                      try {
+                          JSONObject q = new JSONObject()
+                                  .put("from", new JSONArray().put(new JSONObject().put("collectionId", "profiles")))
+                                  .put("orderBy", new JSONArray().put(new JSONObject().put("field", new JSONObject().put("fieldPath", "lastSeen")).put("direction", "DESCENDING")))
+                                  .put("limit", 300);
+                          String tok = Auth.token();
+                          Cloud.Res r = tok == null ? new Cloud.Res(401, "") : Cloud.post(":runQuery", new JSONObject().put("structuredQuery", q).toString(), tok);
+                          if (!r.ok()) throw new Exception(Cloud.explain(r));
+                          JSONArray arr = new JSONArray(r.body);
+                          long now = System.currentTimeMillis();
+                          for (int i = 0; i < arr.length(); i++) {
+                              JSONObject d = arr.optJSONObject(i) == null ? null : arr.optJSONObject(i).optJSONObject("document");
+                              if (d == null || d.optJSONObject("fields") == null) continue;
+                              JSONObject f = d.optJSONObject("fields");
+                              U u = new U();
+                              Object n = Cloud.decode(f.optJSONObject("username"));
+                              if (n == null) continue;
+                              u.name = String.valueOf(n);
+                              Object p = Cloud.decode(f.optJSONObject("provider"));
+                              u.provider = p == null ? "" : String.valueOf(p);
+                              Object v = Cloud.decode(f.optJSONObject("version"));
+                              u.version = v == null ? "" : String.valueOf(v);
+                              Object ls = Cloud.decode(f.optJSONObject("lastSeen"));
+                              u.lastSeen = ls == null ? 0 : Cloud.parseTs(String.valueOf(ls));
+                              Object on = Cloud.decode(f.optJSONObject("online"));
+                              u.online = Boolean.TRUE.equals(on) && now - u.lastSeen < Presence.ONLINE_WINDOW_MS;
+                              out.add(u);
+                          }
+                      } catch (Exception e) {
+                          error = e.getMessage();
+                      }
+                      final String fe = error;
+                      main.post(() -> {
+                          if (!isFinishing()) showUsers(out, fe);
+                      });
+                  }).start();
+              }
+
+              private void showUsers(java.util.List<U> l, String error) {
+                  if (error != null) {
+                      usersInfo.setText("Gagal memuat: " + error);
+                      usersInfo.setTextColor(Ui.RED);
+                      return;
+                  }
+                  // online di atas
+                  java.util.Collections.sort(l, (a, b) -> a.online != b.online ? (a.online ? -1 : 1) : Long.compare(b.lastSeen, a.lastSeen));
+                  int on = 0;
+                  for (U u : l) if (u.online) on++;
+                  usersInfo.setText(on + " user aktif sekarang  •  " + l.size() + " akun terdaftar");
+                  usersInfo.setTextColor(on > 0 ? Ui.OK : Ui.MUTED);
+                  usersList.removeAllViews();
+                  if (l.isEmpty()) {
+                      usersList.addView(Ui.label(this, "Belum ada akun komunitas.", 14, Ui.MUTED, false));
+                      return;
+                  }
+                  for (U u : l) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+                      row.addView(new Dot(this, u.online), new LinearLayout.LayoutParams(Ui.dp(this, 14), Ui.dp(this, 14)));
+                      LinearLayout txt = new LinearLayout(this);
+                      txt.setOrientation(LinearLayout.VERTICAL);
+                      boolean admin = Cloud.ADMIN_USERNAME.equalsIgnoreCase(u.name);
+                      txt.addView(Ui.label(this, u.name + (admin ? "  (admin)" : ""), 15, Ui.TEXT, true));
+                      String sub = (u.online ? "online" : "terakhir aktif " + ago(u.lastSeen))
+                              + (u.version.isEmpty() ? "" : "  •  v" + u.version)
+                              + (Auth.P_GOOGLE.equals(u.provider) ? "  •  Google" : "");
+                      txt.addView(Ui.label(this, sub, 12, u.online ? Ui.OK : Ui.MUTED, false));
+                      LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                      tp.leftMargin = Ui.dp(this, 12);
+                      row.addView(txt, tp);
+                      usersList.addView(row);
+                  }
+              }
+
+              private static String ago(long ms) {
+                  if (ms <= 0) return "-";
+                  long s = Math.max(0, (System.currentTimeMillis() - ms) / 1000);
+                  if (s < 60) return "baru saja";
+                  if (s < 3600) return (s / 60) + " menit lalu";
+                  if (s < 86400) return (s / 3600) + " jam lalu";
+                  return (s / 86400) + " hari lalu";
+              }
+
+              /** Bulatan status: hijau = online, abu-abu = offline. */
+              static final class Dot extends View {
+                  private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final boolean on;
+
+                  Dot(android.content.Context c, boolean on) {
+                      super(c);
+                      this.on = on;
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float r = Math.min(getWidth(), getHeight()) / 2f - Ui.dp(getContext(), 1);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(on ? 0xFF22C55E : 0xFF9CA3AF);
+                      c.drawCircle(getWidth() / 2f, getHeight() / 2f, r, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(Ui.dp(getContext(), 1.2f));
+                      p.setColor(Ui.hand() ? Ui.INK : 0x55FFFFFF);
+                      c.drawCircle(getWidth() / 2f, getHeight() / 2f, r, p);
+                  }
+              }
+
+              // --------------------------------------------------------- tambah update
+
+              private void pickApk() {
+                  if (uploading) return;
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/vnd.android.package-archive", "application/octet-stream"});
+                  try {
+                      startActivityForResult(i, RC_APK);
+                  } catch (Exception e) {
+                      Notif.err(this, "Tidak bisa membuka pemilih file", String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req != RC_APK || res != RESULT_OK || data == null || data.getData() == null) return;
+                  final Uri uri = data.getData();
+                  final String name = displayName(uri);
+                  fileInfo.setText("Memeriksa " + name + "...");
+                  apk = null;
+                  validate();
+                  new Thread(() -> {
+                      String error = null;
+                      File f = null;
+                      String[] info = new String[1];
+                      try {
+                          f = Updates.stage(this, uri, info);
+                      } catch (Exception e) {
+                          error = e.getMessage();
+                      }
+                      final File ff = f;
+                      final String fe = error, vn = info[0];
+                      main.post(() -> {
+                          if (fe != null) {
+                              fileInfo.setText("Belum ada file dipilih.");
+                              Notif.err(this, "File ditolak", fe);
+                          } else {
+                              apk = ff;
+                              apkName = name;
+                              fileInfo.setText(name + "\n" + Updates.size(ff.length()) + (vn == null ? "" : "  •  versi di APK: " + vn));
+                              if (version.getText().toString().trim().isEmpty() && vn != null) version.setText(vn);
+                              Notif.ok(this, "File siap", "Isi version number dan keterangan, lalu PUBLISH.");
+                          }
+                          validate();
+                      });
+                  }).start();
+              }
+
+              private String displayName(Uri u) {
+                  try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) {
+                          String n = c.getString(0);
+                          if (n != null) return n;
+                      }
+                  } catch (Exception ignored) {
+                      // pakai nama default
+                  }
+                  return "Tekken6-Launcher.apk";
+              }
+
+              /** null = siap publish. */
+              private String problem() {
+                  if (apk == null || !apk.exists()) return "Pilih file APK dulu.";
+                  String v = version.getText().toString().trim();
+                  if (v.isEmpty()) return "Version number wajib diisi.";
+                  if (!Updates.validVersion(v)) return "Version number harus angka bertitik, contoh 1.0.4.";
+                  if (notes.getText().toString().trim().length() < 3) return "Keterangan update wajib diisi.";
+                  return null;
+              }
+
+              private void validate() {
+                  if (publish == null) return;
+                  String p = uploading ? null : problem();
+                  boolean ok = !uploading && p == null;
+                  publish.setEnabled(ok);
+                  publish.setAlpha(ok ? 1f : 0.5f);
+                  err.setText(uploading ? "" : p == null ? "" : p);
+                  err.setTextColor(Ui.MUTED);
+              }
+
+              private void confirmPublish() {
+                  String p = problem();
+                  if (p != null) {
+                      Notif.warn(this, "Belum lengkap", p);
+                      return;
+                  }
+                  final String v = version.getText().toString().trim();
+                  final String n = notes.getText().toString().trim();
+                  String warn = Updates.compare(v, Version.NAME) <= 0 ? "\n\nPerhatian: versi ini tidak lebih tinggi dari versi terpasang (" + Version.NAME + ")." : "";
+                  Screen.dialog(this)
+                          .setTitle("Publish update V" + v + "?")
+                          .setMessage("File: " + apkName + " (" + Updates.size(apk.length()) + ")\n\nKeterangan:\n" + n + warn)
+                          .setPositiveButton("Publish", (d, w) -> doPublish(v, n))
+                          .setNegativeButton("Batal", null)
+                          .show();
+              }
+
+              private void doPublish(final String v, final String n) {
+                  uploading = true;
+                  validate();
+                  bar.setVisibility(View.VISIBLE);
+                  bar.setProgress(0);
+                  publish.setText("MENGUNGGAH 0%");
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  final File f = apk;
+                  new Thread(() -> {
+                      String error = null;
+                      try {
+                          final long[] last = {0};
+                          Updates.publish(f, apkName, v, n, (done, total) -> {
+                              long now = System.currentTimeMillis();
+                              if (now - last[0] < 200 && done < total) return;
+                              last[0] = now;
+                              final int pm = (int) (done * 1000 / Math.max(1, total));
+                              main.post(() -> {
+                                  bar.setProgress(pm);
+                                  publish.setText(pm >= 1000 ? "MENERBITKAN..." : "MENGUNGGAH " + (pm / 10) + "%");
+                              });
+                          });
+                      } catch (Exception e) {
+                          error = e.getMessage();
+                      }
+                      final String fe = error;
+                      main.post(() -> {
+                          uploading = false;
+                          getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                          bar.setVisibility(View.GONE);
+                          publish.setText("PUBLISH");
+                          if (fe != null) {
+                              validate();
+                              Notif.err(this, "Publish gagal", fe);
+                              return;
+                          }
+                          f.delete();
+                          apk = null;
+                          version.setText("");
+                          notes.setText("");
+                          fileInfo.setText("Belum ada file dipilih. Pilih APK Tekken6 Launcher terbaru.");
+                          validate();
+                          Notif.ok(this, "Update V" + v + " dipublish", "Sudah tampil di menu Application Update.");
+                          startActivity(new Intent(this, UpdateActivity.class));
+                          Screen.fade(this);
+                      });
+                  }).start();
+              }
+
+              @Override
+              public void finish() {
+                  super.finish();
+                  Screen.fade(this);
+              }
+          }
+          T6_ADMINACTIVITY_EOF
+
+          cat > $D/Auth.java <<'T6_AUTH_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Handler;
+          import android.os.Looper;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.net.URLEncoder;
+          import java.util.Locale;
+
+          /**
+           * Login akun komunitas lewat Firebase Authentication (REST API):
+           * - Username + password  -> Email/Password Firebase dengan email "username@tekken6mobile.app"
+           * - Google               -> Google Sign-In, token ditukar ke Firebase (signInWithIdp)
+           * Sesi (refresh token) disimpan di Firebase lewat CloudPrefs, bukan di penyimpanan lokal.
+           * Username unik dijaga lewat koleksi "usernames/{username kecil}".
+           */
+          final class Auth {
+              private Auth() {}
+
+              static final String K_UID = "auth_uid", K_REFRESH = "auth_refresh", K_NAME = "auth_name",
+                      K_PROVIDER = "auth_provider", K_EMAIL = "auth_email";
+              static final String P_PASSWORD = "password", P_GOOGLE = "google";
+
+              private static final String IDT = "https://identitytoolkit.googleapis.com/v1/accounts:";
+              private static final String STS = "https://securetoken.googleapis.com/v1/token";
+              private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+              private static Context app;
+              private static String idToken;
+              private static long idExpiry;
+              private static String tokenOwner;
+
+              interface Done {
+                  /** ok=false -> error berisi pesan untuk pengguna. needName=true -> akun Google baru, minta username. */
+                  void done(boolean ok, String error, boolean needName);
+              }
+
+              static void init(Context c) {
+                  if (app == null) app = c.getApplicationContext();
+                  Cloud.init(app);
+              }
+
+              private static SharedPreferences p() {
+                  return Settings.prefs(app);
+              }
+
+              // ------------------------------------------------------------------ status
+
+              static boolean signedIn() {
+                  return app != null && p().getString(K_UID, null) != null && p().getString(K_REFRESH, null) != null
+                          && p().getString(K_NAME, null) != null;
+              }
+
+              static String uid() {
+                  return app == null ? null : p().getString(K_UID, null);
+              }
+
+              static String name() {
+                  return app == null ? null : p().getString(K_NAME, null);
+              }
+
+              static String provider() {
+                  return app == null ? null : p().getString(K_PROVIDER, P_PASSWORD);
+              }
+
+              static boolean isAdmin() {
+                  return signedIn() && Cloud.ADMIN_EMAIL.equalsIgnoreCase(p().getString(K_EMAIL, ""));
+              }
+
+              static String emailFor(String username) {
+                  return username.trim().toLowerCase(Locale.US) + Cloud.USER_DOMAIN;
+              }
+
+              /** 3-20 karakter: huruf, angka, titik, garis bawah. */
+              static String checkUsername(String u) {
+                  if (u == null) return "Username wajib diisi.";
+                  u = u.trim();
+                  if (u.length() < 3 || u.length() > 20) return "Username 3-20 karakter.";
+                  if (!u.matches("[A-Za-z0-9_.]+")) return "Username hanya boleh huruf, angka, titik (.) dan garis bawah (_).";
+                  return null;
+              }
+
+              // ------------------------------------------------------------------- token
+
+              /** ID token yang masih berlaku (diperbarui otomatis). Jangan panggil di main thread. null = belum login. */
+              static synchronized String token() {
+                  if (!signedIn()) return null;
+                  String uid = uid();
+                  if (idToken != null && uid.equals(tokenOwner) && System.currentTimeMillis() < idExpiry - 120000) return idToken;
+                  Cloud.Res r = Cloud.http("POST", STS, "grant_type=refresh_token&refresh_token=" + enc(p().getString(K_REFRESH, "")),
+                          null, "application/x-www-form-urlencoded");
+                  if (r.ok()) {
+                      try {
+                          JSONObject o = new JSONObject(r.body);
+                          idToken = o.getString("id_token");
+                          idExpiry = System.currentTimeMillis() + o.optLong("expires_in", 3600) * 1000L;
+                          tokenOwner = uid;
+                          String nr = o.optString("refresh_token", null);
+                          if (nr != null && !nr.equals(p().getString(K_REFRESH, null))) p().edit().putString(K_REFRESH, nr).apply();
+                          return idToken;
+                      } catch (Exception ignored) {
+                          return null;
+                      }
+                  }
+                  String err = errCode(r);
+                  if (err.startsWith("TOKEN_EXPIRED") || err.startsWith("USER_DISABLED") || err.startsWith("USER_NOT_FOUND")
+                          || err.startsWith("INVALID_REFRESH_TOKEN")) {
+                      clearSession(); // sesi tidak berlaku lagi -> harus login ulang
+                  }
+                  return null;
+              }
+
+              private static void setSession(JSONObject o, String provider, String name, String email) {
+                  idToken = o.optString("idToken", null);
+                  idExpiry = System.currentTimeMillis() + Long.parseLong(o.optString("expiresIn", "3600")) * 1000L;
+                  tokenOwner = o.optString("localId");
+                  SharedPreferences.Editor e = p().edit()
+                          .putString(K_UID, o.optString("localId"))
+                          .putString(K_REFRESH, o.optString("refreshToken"))
+                          .putString(K_PROVIDER, provider)
+                          .putString(K_EMAIL, email == null ? "" : email);
+                  if (name != null) e.putString(K_NAME, name);
+                  else e.remove(K_NAME);
+                  e.apply();
+              }
+
+              private static synchronized void clearSession() {
+                  idToken = null;
+                  tokenOwner = null;
+                  p().edit().remove(K_UID).remove(K_REFRESH).remove(K_NAME).remove(K_PROVIDER).remove(K_EMAIL).apply();
+              }
+
+              static void signOut(Activity a, Runnable done) {
+                  new Thread(() -> {
+                      Presence.offlineBlocking();
+                      clearSession();
+                      MAIN.post(done);
+                  }).start();
+                  try {
+                      com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(a,
+                              com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN).signOut();
+                  } catch (Throwable ignored) {
+                      // Google Play Services tidak ada: abaikan
+                  }
+              }
+
+              // ----------------------------------------------------- username + password
+
+              static void login(final String username, final String password, final Done cb) {
+                  bg(cb, () -> {
+                      String bad = checkUsername(username);
+                      if (bad != null) return new String[]{bad};
+                      if (password == null || password.isEmpty()) return new String[]{"Password wajib diisi."};
+                      String email = emailFor(username);
+                      Cloud.Res r = idt("signInWithPassword", new JSONObject().put("email", email).put("password", password).put("returnSecureToken", true));
+                      if (!r.ok()) return new String[]{authError(r)};
+                      JSONObject o = new JSONObject(r.body);
+                      // nama tampilan diambil dari profil (huruf besar/kecil sesuai saat daftar)
+                      String name = profileName(o.optString("localId"), o.optString("idToken"));
+                      if (name == null) {
+                          // akun ada tapi profil belum ada (misal akun admin pertama kali): buat sekarang
+                          String err = claimAndProfile(o.optString("localId"), o.optString("idToken"), username.trim(), P_PASSWORD);
+                          if (err != null) return new String[]{err};
+                          name = username.trim();
+                      }
+                      setSession(o, P_PASSWORD, name, email);
+                      return null;
+                  });
+              }
+
+              static void register(final String username, final String password, final Done cb) {
+                  bg(cb, () -> {
+                      String bad = checkUsername(username);
+                      if (bad != null) return new String[]{bad};
+                      if (password == null || password.length() < 6) return new String[]{"Password minimal 6 karakter."};
+                      if (Cloud.ADMIN_USERNAME.equalsIgnoreCase(username.trim())) return new String[]{"Username ini sudah dipakai."};
+                      String email = emailFor(username);
+                      Cloud.Res r = idt("signUp", new JSONObject().put("email", email).put("password", password).put("returnSecureToken", true));
+                      if (!r.ok()) return new String[]{authError(r)};
+                      JSONObject o = new JSONObject(r.body);
+                      String err = claimAndProfile(o.optString("localId"), o.optString("idToken"), username.trim(), P_PASSWORD);
+                      if (err != null) {
+                          // username sudah diambil akun Google: batalkan akun yang baru dibuat
+                          idt("delete", new JSONObject().put("idToken", o.optString("idToken")));
+                          return new String[]{err};
+                      }
+                      setSession(o, P_PASSWORD, username.trim(), email);
+                      return null;
+                  });
+              }
+
+              // ------------------------------------------------------------------ Google
+
+              /** Tukar ID token Google ke sesi Firebase. Kalau akun baru, needName=true -> panggil chooseName(). */
+              static void google(final String googleIdToken, final Done cb) {
+                  init(app);
+                  new Thread(() -> {
+                      String error = null;
+                      boolean need = false;
+                      try {
+                          JSONObject req = new JSONObject()
+                                  .put("postBody", "id_token=" + googleIdToken + "&providerId=google.com")
+                                  .put("requestUri", "http://localhost")
+                                  .put("returnIdpCredential", true)
+                                  .put("returnSecureToken", true);
+                          Cloud.Res r = idt("signInWithIdp", req);
+                          if (!r.ok()) error = authError(r);
+                          else {
+                              JSONObject o = new JSONObject(r.body);
+                              String name = profileName(o.optString("localId"), o.optString("idToken"));
+                              setSession(o, P_GOOGLE, name, o.optString("email", ""));
+                              need = name == null;
+                          }
+                      } catch (Exception e) {
+                          error = "Login Google gagal: " + e.getMessage();
+                      }
+                      final String fe = error;
+                      final boolean fn = need;
+                      MAIN.post(() -> cb.done(fe == null, fe, fn));
+                  }).start();
+              }
+
+              /** Akun Google baru: pilih username (unik). */
+              static void chooseName(final String username, final Done cb) {
+                  bg(cb, () -> {
+                      String bad = checkUsername(username);
+                      if (bad != null) return new String[]{bad};
+                      if (Cloud.ADMIN_USERNAME.equalsIgnoreCase(username.trim())) return new String[]{"Username ini sudah dipakai."};
+                      String tok = token();
+                      if (tok == null) return new String[]{"Sesi login berakhir. Silakan login lagi."};
+                      String err = claimAndProfile(uid(), tok, username.trim(), P_GOOGLE);
+                      if (err != null) return new String[]{err};
+                      p().edit().putString(K_NAME, username.trim()).apply();
+                      return null;
+                  });
+              }
+
+              /** Login Google dibatalkan sebelum memilih username: hapus sesi setengah jadi. */
+              static void abandonPartial() {
+                  if (uid() != null && name() == null) clearSession();
+              }
+
+              static boolean partial() {
+                  return app != null && uid() != null && name() == null;
+              }
+
+              // ------------------------------------------------------------- profil & username
+
+              private static String profileName(String uid, String tok) {
+                  Cloud.Res r = Cloud.get("profiles/" + uid, tok);
+                  if (!r.ok()) return null;
+                  try {
+                      JSONObject f = new JSONObject(r.body).optJSONObject("fields");
+                      Object v = f == null ? null : Cloud.decode(f.optJSONObject("username"));
+                      return v instanceof String && !((String) v).isEmpty() ? (String) v : null;
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              /** Ambil username (unik) lalu buat profil. null = berhasil. */
+              private static String claimAndProfile(String uid, String tok, String username, String provider) {
+                  try {
+                      String lower = username.toLowerCase(Locale.US);
+                      JSONObject claim = new JSONObject()
+                              .put("update", new JSONObject().put("name", Cloud.ROOT + "/usernames/" + lower)
+                                      .put("fields", new JSONObject().put("uid", Cloud.encode(uid))))
+                              .put("currentDocument", new JSONObject().put("exists", false));
+                      Cloud.Res r = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(claim)).toString(), tok);
+                      if (!r.ok()) {
+                          // sudah ada: boleh kalau milik akun ini sendiri
+                          Cloud.Res g = Cloud.get("usernames/" + lower, tok);
+                          String owner = null;
+                          if (g.ok()) {
+                              JSONObject f = new JSONObject(g.body).optJSONObject("fields");
+                              Object v = f == null ? null : Cloud.decode(f.optJSONObject("uid"));
+                              owner = v == null ? null : String.valueOf(v);
+                          }
+                          if (!uid.equals(owner)) return g.ok() || g.code == 403 ? "Username \"" + username + "\" sudah dipakai." : Cloud.explain(r);
+                      }
+                      JSONObject fields = new JSONObject()
+                              .put("username", Cloud.encode(username))
+                              .put("provider", Cloud.encode(provider))
+                              .put("online", Cloud.encode(true))
+                              .put("version", Cloud.encode(Version.NAME));
+                      JSONObject w = new JSONObject()
+                              .put("update", new JSONObject().put("name", Cloud.ROOT + "/profiles/" + uid).put("fields", fields))
+                              .put("updateTransforms", new JSONArray()
+                                      .put(new JSONObject().put("fieldPath", "lastSeen").put("setToServerValue", "REQUEST_TIME"))
+                                      .put(new JSONObject().put("fieldPath", "createdAt").put("setToServerValue", "REQUEST_TIME")));
+                      Cloud.Res pr = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString(), tok);
+                      return pr.ok() ? null : "Profil gagal dibuat: " + Cloud.explain(pr);
+                  } catch (Exception e) {
+                      return "Profil gagal dibuat: " + e.getMessage();
+                  }
+              }
+
+              // -------------------------------------------------------------------- util
+
+              private interface Job {
+                  String[] run() throws Exception;
+              }
+
+              private static void bg(final Done cb, final Job job) {
+                  new Thread(() -> {
+                      String err;
+                      try {
+                          String[] r = job.run();
+                          err = r == null ? null : r[0];
+                      } catch (Exception e) {
+                          err = "Gagal: " + e.getMessage();
+                      }
+                      final String fe = err;
+                      MAIN.post(() -> cb.done(fe == null, fe, false));
+                  }).start();
+              }
+
+              private static Cloud.Res idt(String op, JSONObject body) {
+                  return Cloud.http("POST", IDT + op, body.toString(), null, null);
+              }
+
+              private static String errCode(Cloud.Res r) {
+                  try {
+                      return new JSONObject(r.body).getJSONObject("error").getString("message");
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              private static String authError(Cloud.Res r) {
+                  if (r.code == -1) return "Tidak ada koneksi internet.";
+                  String m = errCode(r);
+                  if (m.startsWith("EMAIL_EXISTS")) return "Username sudah dipakai.";
+                  if (m.startsWith("INVALID_LOGIN_CREDENTIALS") || m.startsWith("INVALID_PASSWORD") || m.startsWith("EMAIL_NOT_FOUND"))
+                      return "Username atau password salah.";
+                  if (m.startsWith("WEAK_PASSWORD")) return "Password minimal 6 karakter.";
+                  if (m.startsWith("USER_DISABLED")) return "Akun ini dinonaktifkan admin.";
+                  if (m.startsWith("TOO_MANY_ATTEMPTS")) return "Terlalu banyak percobaan. Coba lagi nanti.";
+                  if (m.startsWith("OPERATION_NOT_ALLOWED")) return "Metode login ini belum diaktifkan di Firebase (Authentication > Sign-in method).";
+                  if (m.startsWith("INVALID_IDP_RESPONSE")) return "Token Google tidak valid. Coba lagi.";
+                  return "Login gagal (" + (m.isEmpty() ? String.valueOf(r.code) : m) + ").";
+              }
+
+              private static String enc(String s) {
+                  try {
+                      return URLEncoder.encode(s, "UTF-8");
+                  } catch (Exception e) {
+                      return s;
+                  }
+              }
+          }
+          T6_AUTH_EOF
+
+          cat > $D/CommunityActivity.java <<'T6_COMMUNITYACTIVITY_EOF'
           package com.tekken6.launcher;
 
           import android.app.Activity;
           import android.content.Intent;
           import android.os.Bundle;
           import android.view.Gravity;
+          import android.view.View;
           import android.view.ViewGroup;
           import android.widget.LinearLayout;
           import android.widget.TextView;
 
-          /** Chat global layar penuh (dibuka dari tombol PERBESAR di menu utama). */
-          public class ChatActivity extends Activity {
+          /** Menu "TEKKEN6 MOBILE COMMUNITY": chat global layar penuh. Wajib login dulu. */
+          public class CommunityActivity extends Activity {
+              static final String TITLE = "TEKKEN6 MOBILE COMMUNITY";
               private ChatView chat;
 
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  if (!CloudPrefs.get(this).isReady()) {
-                      // proses aplikasi dimulai ulang oleh sistem: kembali ke launcher untuk memuat data server dulu
-                      startActivity(new Intent(this, LauncherActivity.class));
-                      finish();
-                      return;
+                  if (!Screen.ready(this)) return;
+                  if (!Auth.signedIn()) {
+                      if (b == null) {
+                          startActivityForResult(new Intent(this, LoginActivity.class), 1);
+                          Screen.fade(this);
+                      }
+                  } else build();
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req != 1) return;
+                  if (!Auth.signedIn()) finish(); // login dibatalkan
+                  else {
+                      if (chat == null) build();
+                      getWindow().getDecorView().post(() -> Notif.ok(this, "Selamat datang, " + Auth.name(),
+                              Auth.isAdmin() ? "Masuk sebagai admin. Panel admin ada di pojok kanan atas menu utama." : "Kamu sudah masuk ke komunitas."));
                   }
-                  Theme.load(this);
-                  Ui.lightBars(this);
+              }
 
-                  final int p = Ui.dp(this, 16);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackground(Ui.page());
-                  root.setPadding(p + (Ui.hand() ? Ui.dp(this, 10) : 0), p, p, p);
-                  root.setOnApplyWindowInsetsListener((v, ins) -> {
-                      v.setPadding(p + (Ui.hand() ? Ui.dp(this, 10) : 0) + ins.getSystemWindowInsetLeft(), p + ins.getSystemWindowInsetTop(),
-                              p + ins.getSystemWindowInsetRight(), p + ins.getSystemWindowInsetBottom());
-                      return ins;
-                  });
-
-                  LinearLayout head = new LinearLayout(this);
-                  head.setGravity(Gravity.CENTER_VERTICAL);
-                  TextView back = Ui.label(this, "‹  KEMBALI", 15, Ui.TEXT, true);
-                  back.setPadding(0, Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
-                  back.setClickable(true);
-                  back.setOnClickListener(v -> finish());
-                  head.addView(back);
-                  TextView title = Ui.title(this, "TEKKEN 6", 22, Ui.RED);
-                  Ui.tilt(title, -2f);
-                  Ui.auroraText(title);
-                  head.addView(new android.view.View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-                  head.addView(title);
+              private void build() {
+                  LinearLayout root = Screen.root(this);
+                  LinearLayout head = Screen.header(this, TITLE);
                   root.addView(head);
 
-                  LinearLayout card = new LinearLayout(this);
-                  card.setOrientation(LinearLayout.VERTICAL);
-                  int pad = Ui.dp(this, 16), sh = Ui.dp(this, 5);
-                  card.setPadding(pad, pad, pad + sh, pad + sh);
-                  card.setBackground(Ui.paperCard(this));
-                  chat = new ChatView(this, false, null);
+                  // baris akun: nama + admin + keluar
+                  LinearLayout acc = new LinearLayout(this);
+                  acc.setGravity(Gravity.CENTER_VERTICAL);
+                  String who = "Masuk sebagai " + Auth.name() + (Auth.isAdmin() ? "  •  ADMIN" : "")
+                          + (Auth.P_GOOGLE.equals(Auth.provider()) ? "  (Google)" : "");
+                  TextView me = Ui.label(this, who, 13, Auth.isAdmin() ? Ui.RED : Ui.MUTED, true);
+                  acc.addView(me, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  TextView out = Ui.label(this, "KELUAR", 13, Ui.BLUE, true);
+                  out.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8));
+                  out.setClickable(true);
+                  out.setOnClickListener(v -> Screen.dialog(this)
+                          .setTitle("Keluar dari akun?")
+                          .setMessage("Kamu perlu login lagi untuk membuka chat komunitas.")
+                          .setPositiveButton("Keluar", (d, w) -> Auth.signOut(this, () -> {
+                              Notif.info(this, "Sudah keluar", "Sampai jumpa lagi.");
+                              finish();
+                          }))
+                          .setNegativeButton("Batal", null)
+                          .show());
+                  acc.addView(out);
+                  root.addView(acc, Screen.mp(this, 6));
+
+                  LinearLayout card = Screen.card(this);
+                  chat = new ChatView(this);
                   card.addView(chat, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                   LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-                  cp.topMargin = Ui.dp(this, 12);
+                  cp.topMargin = Ui.dp(this, 10);
                   root.addView(card, cp);
                   setContentView(root);
               }
@@ -6173,6 +7077,13 @@ jobs:
               @Override
               protected void onResume() {
                   super.onResume();
+                  if (isFinishing()) return;
+                  if (chat == null && Auth.signedIn()) build();
+                  else if (chat != null && !Auth.signedIn()) {
+                      // sesi berakhir
+                      finish();
+                      return;
+                  }
                   if (chat != null) chat.resume();
               }
 
@@ -6185,10 +7096,1205 @@ jobs:
               @Override
               public void finish() {
                   super.finish();
-                  overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+                  Screen.fade(this);
               }
           }
-          T6_CHATACTIVITY_EOF
+          T6_COMMUNITYACTIVITY_EOF
+
+          cat > $D/LoginActivity.java <<'T6_LOGINACTIVITY_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.text.InputFilter;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import com.google.android.gms.auth.api.signin.GoogleSignIn;
+          import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+          import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+          import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+          import com.google.android.gms.common.api.ApiException;
+
+          /** Login / daftar akun komunitas: username + password, atau akun Google. */
+          public class LoginActivity extends Activity {
+              private static final int RC_GOOGLE = 41;
+
+              private boolean registerMode, busy;
+              private EditText user, pass, pass2;
+              private TextView tabIn, tabUp, btn, google, hint, err;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (!Screen.ready(this)) return;
+                  if (b != null) registerMode = b.getBoolean("reg");
+                  Auth.abandonPartial();
+
+                  LinearLayout root = Screen.root(this);
+                  root.addView(Screen.header(this, CommunityActivity.TITLE));
+
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  TextView intro = Ui.label(this, "Login dulu untuk masuk ke chat komunitas. Nama di chat memakai username akunmu.", 13, Ui.MUTED, false);
+                  col.addView(intro, Screen.mp(this, 6));
+
+                  LinearLayout card = Screen.card(this);
+                  // tab Masuk / Daftar
+                  LinearLayout tabs = new LinearLayout(this);
+                  tabs.setGravity(Gravity.CENTER_VERTICAL);
+                  tabIn = Ui.button(this, "MASUK", Ui.RED, Ui.ON_RED, 0);
+                  tabUp = Ui.button(this, "DAFTAR", Ui.SOFT, Ui.TEXT, 0);
+                  LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  tabs.addView(tabIn, tp);
+                  LinearLayout.LayoutParams tp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  tp2.leftMargin = Ui.dp(this, 10);
+                  tabs.addView(tabUp, tp2);
+                  tabIn.setOnClickListener(v -> setMode(false));
+                  tabUp.setOnClickListener(v -> setMode(true));
+                  card.addView(tabs);
+
+                  card.addView(LauncherActivity.section(this, "USERNAME"), Screen.mp(this, 16));
+                  user = Screen.field(this, "contoh: tekken_king", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, false);
+                  user.setFilters(new InputFilter[]{new InputFilter.LengthFilter(20)});
+                  card.addView(user, Screen.mp(this, 6));
+                  card.addView(LauncherActivity.section(this, "PASSWORD"), Screen.mp(this, 14));
+                  pass = Screen.field(this, "password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
+                  card.addView(pass, Screen.mp(this, 6));
+                  pass2 = Screen.field(this, "ulangi password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
+                  card.addView(pass2, Screen.mp(this, 10));
+                  for (EditText e : new EditText[]{user, pass, pass2}) e.setTypeface(Ui.hand(this, false));
+
+                  hint = Ui.label(this, "", 12, Ui.MUTED, false);
+                  card.addView(hint, Screen.mp(this, 8));
+                  err = Ui.label(this, "", 13, Ui.RED, true);
+                  err.setVisibility(View.GONE);
+                  card.addView(err, Screen.mp(this, 8));
+
+                  btn = Ui.button(this, "MASUK", Ui.RED, Ui.ON_RED, 0);
+                  btn.setTypeface(Ui.marker(this));
+                  btn.setTextSize(19);
+                  btn.setMinHeight(Ui.dp(this, 54));
+                  btn.setOnClickListener(v -> submit());
+                  card.addView(btn, Screen.mp(this, 14));
+                  pass.setOnEditorActionListener((v, id, ev) -> {
+                      if (!registerMode && (id == EditorInfo.IME_ACTION_DONE || id == EditorInfo.IME_NULL)) {
+                          submit();
+                          return true;
+                      }
+                      return false;
+                  });
+
+                  TextView or = Ui.label(this, "— atau —", 13, Ui.MUTED, true);
+                  or.setGravity(Gravity.CENTER);
+                  card.addView(or, Screen.mp(this, 14));
+                  google = Ui.button(this, "G   MASUK DENGAN GOOGLE", Ui.hand() ? 0xFFFFFFFF : Ui.SOFT, Ui.TEXT, Ui.INK);
+                  google.setMinHeight(Ui.dp(this, 52));
+                  google.setOnClickListener(v -> startGoogle());
+                  card.addView(google, Screen.mp(this, 12));
+                  col.addView(card, Screen.mp(this, 14));
+
+                  root.addView(Screen.scroll(this, col), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(root);
+                  setMode(registerMode);
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle out) {
+                  super.onSaveInstanceState(out);
+                  out.putBoolean("reg", registerMode);
+              }
+
+              private void setMode(boolean reg) {
+                  registerMode = reg;
+                  tabIn.setBackground(Ui.round(reg ? Ui.SOFT : Ui.RED, Ui.dp(this, 12), Ui.hand() ? Ui.dp(this, 2) : 0, Ui.INK));
+                  tabIn.setTextColor(reg ? Ui.TEXT : Ui.ON_RED);
+                  tabUp.setBackground(Ui.round(reg ? Ui.RED : Ui.SOFT, Ui.dp(this, 12), Ui.hand() ? Ui.dp(this, 2) : 0, Ui.INK));
+                  tabUp.setTextColor(reg ? Ui.ON_RED : Ui.TEXT);
+                  pass2.setVisibility(reg ? View.VISIBLE : View.GONE);
+                  btn.setText(reg ? "DAFTAR & MASUK" : "MASUK");
+                  hint.setText(reg ? "Username 3-20 karakter (huruf, angka, titik, garis bawah), unik. Password minimal 6 karakter."
+                          : "Belum punya akun? Pilih DAFTAR, atau masuk dengan Google.");
+                  pass.setImeOptions(reg ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE);
+                  showErr(null);
+              }
+
+              private void showErr(String e) {
+                  err.setText(e == null ? "" : e);
+                  err.setVisibility(e == null ? View.GONE : View.VISIBLE);
+              }
+
+              private void setBusy(boolean b, String label) {
+                  busy = b;
+                  btn.setEnabled(!b);
+                  google.setEnabled(!b);
+                  btn.setAlpha(b ? 0.6f : 1f);
+                  google.setAlpha(b ? 0.6f : 1f);
+                  btn.setText(b ? label : registerMode ? "DAFTAR & MASUK" : "MASUK");
+              }
+
+              private void submit() {
+                  if (busy) return;
+                  String u = user.getText().toString().trim(), p1 = pass.getText().toString();
+                  String bad = Auth.checkUsername(u);
+                  if (bad != null) {
+                      showErr(bad);
+                      return;
+                  }
+                  if (p1.isEmpty()) {
+                      showErr("Password wajib diisi.");
+                      return;
+                  }
+                  if (registerMode) {
+                      if (p1.length() < 6) {
+                          showErr("Password minimal 6 karakter.");
+                          return;
+                      }
+                      if (!p1.equals(pass2.getText().toString())) {
+                          showErr("Ulangi password tidak sama.");
+                          return;
+                      }
+                  }
+                  showErr(null);
+                  setBusy(true, registerMode ? "MENDAFTAR..." : "MASUK...");
+                  Auth.Done cb = (ok, e, need) -> {
+                      setBusy(false, null);
+                      if (ok) success();
+                      else showErr(e);
+                  };
+                  if (registerMode) Auth.register(u, p1, cb);
+                  else Auth.login(u, p1, cb);
+              }
+
+              // ------------------------------------------------------------------ Google
+
+              private GoogleSignInClient client() {
+                  GoogleSignInOptions o = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                          .requestIdToken(Cloud.WEB_CLIENT_ID)
+                          .requestEmail()
+                          .build();
+                  return GoogleSignIn.getClient(this, o);
+              }
+
+              private void startGoogle() {
+                  if (busy) return;
+                  showErr(null);
+                  try {
+                      final GoogleSignInClient c = client();
+                      setBusy(true, "MEMBUKA GOOGLE...");
+                      // keluar dulu supaya pengguna bisa memilih akun Google
+                      c.signOut().addOnCompleteListener(t -> {
+                          if (isFinishing()) return;
+                          startActivityForResult(c.getSignInIntent(), RC_GOOGLE);
+                      });
+                  } catch (Throwable t) {
+                      setBusy(false, null);
+                      showErr("Login Google tidak tersedia di HP ini (Google Play Services tidak ada).");
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req != RC_GOOGLE) return;
+                  try {
+                      GoogleSignInAccount acc = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
+                      String idt = acc == null ? null : acc.getIdToken();
+                      if (idt == null) {
+                          setBusy(false, null);
+                          showErr("Google tidak memberikan token. Periksa Web Client ID di Firebase.");
+                          return;
+                      }
+                      setBusy(true, "MASUK...");
+                      Auth.google(idt, (ok, e, need) -> {
+                          setBusy(false, null);
+                          if (!ok) showErr(e);
+                          else if (need) askName(acc.getDisplayName());
+                          else success();
+                      });
+                  } catch (ApiException e) {
+                      setBusy(false, null);
+                      int code = e.getStatusCode();
+                      if (code == 12501 || code == 16) return; // dibatalkan pengguna
+                      if (code == 10) showErr("Login Google belum dikonfigurasi (kode 10): tambahkan sidik jari SHA-1 aplikasi di Firebase Console > Project settings > aplikasi Android.");
+                      else if (code == 7) showErr("Tidak ada koneksi internet.");
+                      else showErr("Login Google gagal (kode " + code + ").");
+                  }
+              }
+
+              /** Akun Google baru: pilih username komunitas. */
+              private void askName(String suggestion) {
+                  final EditText e = Screen.field(this, "username", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, false);
+                  e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(20)});
+                  if (suggestion != null) {
+                      String s = suggestion.replaceAll("[^A-Za-z0-9_.]", "");
+                      if (s.length() > 20) s = s.substring(0, 20);
+                      e.setText(s);
+                  }
+                  LinearLayout box = new LinearLayout(this);
+                  int p = Ui.dp(this, 20);
+                  box.setPadding(p, Ui.dp(this, 8), p, 0);
+                  box.addView(e, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  final AlertDialog d = Screen.dialog(this)
+                          .setTitle("Pilih username")
+                          .setMessage("Akun Google baru. Username ini tampil di chat (3-20 karakter: huruf, angka, titik, garis bawah).")
+                          .setView(box)
+                          .setCancelable(false)
+                          .setPositiveButton("Simpan", null)
+                          .setNegativeButton("Batal", (x, w) -> Auth.abandonPartial())
+                          .create();
+                  d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                      String n = e.getText().toString().trim();
+                      String bad = Auth.checkUsername(n);
+                      if (bad != null) {
+                          e.setError(bad);
+                          return;
+                      }
+                      v.setEnabled(false);
+                      Auth.chooseName(n, (ok, er, need) -> {
+                          v.setEnabled(true);
+                          if (ok) {
+                              d.dismiss();
+                              success();
+                          } else e.setError(er);
+                      });
+                  }));
+                  d.show();
+              }
+
+              private void success() {
+                  Presence.kick();
+                  setResult(RESULT_OK);
+                  finish();
+              }
+
+              @Override
+              public void finish() {
+                  if (Auth.partial()) Auth.abandonPartial();
+                  super.finish();
+                  Screen.fade(this);
+              }
+          }
+          T6_LOGINACTIVITY_EOF
+
+          cat > $D/MenuIcon.java <<'T6_MENUICON_EOF'
+          package com.tekken6.launcher;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.view.View;
+
+          /**
+           * Tombol bulat di pojok kanan atas (di bawah ikon gear): Application Update, Panel Admin, Komunitas.
+           * Gaya coretan tangan pada tema Hand-drawn, orb kaca/aurora pada tema lain. Bisa diberi titik merah.
+           */
+          final class MenuIcon extends View {
+              static final int UPDATE = 1, ADMIN = 2, CHAT = 3;
+
+              private final int kind;
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private Path ring1, ring2, shadow, g1, g2, g3, g4;
+              private boolean dot;
+
+              MenuIcon(Context c, int kind) {
+                  super(c);
+                  this.kind = kind;
+                  setClickable(true);
+              }
+
+              void setDot(boolean d) {
+                  if (dot != d) {
+                      dot = d;
+                      invalidate();
+                  }
+              }
+
+              private float s() {
+                  return Math.min(getWidth(), getHeight()) / 2f - Ui.dp(getContext(), 4);
+              }
+
+              @Override
+              protected void onSizeChanged(int w, int h, int ow, int oh) {
+                  float cx = w / 2f, cy = h / 2f, s = s();
+                  float a = 1.2f * Sketch.density();
+                  long seed = kind * 100L;
+                  ring1 = Sketch.path(Sketch.circle(cx, cy, s, a, seed + 1), false);
+                  ring2 = Sketch.path(Sketch.circle(cx, cy, s, a * 1.3f, seed + 2), false);
+                  shadow = Sketch.path(Sketch.circle(cx + Ui.dp(getContext(), 3), cy + Ui.dp(getContext(), 3), s, a * 0.4f, seed + 3), true);
+                  float j = a * 0.5f;
+                  if (kind == UPDATE) {
+                      // panah ke bawah masuk ke baki
+                      g1 = Sketch.path(Sketch.line(cx, cy - s * 0.48f, cx, cy + s * 0.12f, j, seed + 4), false);
+                      g2 = Sketch.path(Sketch.polygon(new float[]{cx - s * 0.26f, cy - s * 0.10f, cx, cy + s * 0.18f, cx + s * 0.26f, cy - s * 0.10f}, j, seed + 5), false);
+                      g3 = Sketch.path(Sketch.polygon(new float[]{cx - s * 0.45f, cy + s * 0.08f, cx - s * 0.45f, cy + s * 0.42f,
+                              cx + s * 0.45f, cy + s * 0.42f, cx + s * 0.45f, cy + s * 0.08f}, j, seed + 6), false);
+                      g4 = null;
+                  } else if (kind == ADMIN) {
+                      // perisai + centang
+                      g1 = Sketch.path(Sketch.polygon(new float[]{cx, cy - s * 0.52f, cx + s * 0.42f, cy - s * 0.34f, cx + s * 0.36f, cy + s * 0.14f,
+                              cx, cy + s * 0.52f, cx - s * 0.36f, cy + s * 0.14f, cx - s * 0.42f, cy - s * 0.34f}, j, seed + 4), false);
+                      g2 = Sketch.path(Sketch.line(cx - s * 0.18f, cy, cx - s * 0.03f, cy + s * 0.16f, j, seed + 5), false);
+                      g3 = Sketch.path(Sketch.line(cx - s * 0.03f, cy + s * 0.16f, cx + s * 0.22f, cy - s * 0.16f, j, seed + 6), false);
+                      g4 = null;
+                  } else {
+                      // balon chat
+                      g1 = Sketch.path(Sketch.polygon(new float[]{cx - s * 0.48f, cy - s * 0.36f, cx + s * 0.48f, cy - s * 0.36f, cx + s * 0.48f, cy + s * 0.18f,
+                              cx - s * 0.05f, cy + s * 0.18f, cx - s * 0.30f, cy + s * 0.44f, cx - s * 0.28f, cy + s * 0.18f, cx - s * 0.48f, cy + s * 0.18f}, j, seed + 4), false);
+                      g2 = Sketch.path(Sketch.line(cx - s * 0.28f, cy - s * 0.14f, cx + s * 0.28f, cy - s * 0.14f, j, seed + 5), false);
+                      g3 = Sketch.path(Sketch.line(cx - s * 0.28f, cy + s * 0.02f, cx + s * 0.12f, cy + s * 0.02f, j, seed + 6), false);
+                      g4 = null;
+                  }
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  if (ring1 == null) return;
+                  float cx = getWidth() / 2f, cy = getHeight() / 2f, s = s();
+                  float w = Ui.dp(getContext(), 2);
+                  if (Ui.hand()) {
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(Ui.INK);
+                      c.drawPath(shadow, p);
+                      p.setColor(isPressed() ? Ui.YELLOW : Ui.CARD);
+                      c.drawCircle(cx, cy, s, p);
+                      Sketch.ink(c, ring1, ring2, p, Ui.INK, w);
+                      Sketch.ink(c, g1, null, p, Ui.INK, w);
+                      Sketch.ink(c, g2, null, p, Ui.INK, w);
+                      Sketch.ink(c, g3, null, p, Ui.INK, w);
+                      if (g4 != null) Sketch.ink(c, g4, null, p, Ui.INK, w);
+                  } else {
+                      Ui.orb(c, p, cx, cy, s, isPressed());
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(w);
+                      p.setStrokeCap(Paint.Cap.ROUND);
+                      p.setStrokeJoin(Paint.Join.ROUND);
+                      p.setColor(Ui.TEXT);
+                      c.drawPath(g1, p);
+                      c.drawPath(g2, p);
+                      c.drawPath(g3, p);
+                      if (g4 != null) c.drawPath(g4, p);
+                  }
+                  if (dot) {
+                      float r = Ui.dp(getContext(), 6);
+                      float dx = cx + s * 0.72f, dy = cy - s * 0.72f;
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFFE53935);
+                      c.drawCircle(dx, dy, r, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(Ui.dp(getContext(), 1.5f));
+                      p.setColor(Ui.hand() ? Ui.INK : 0xFFFFFFFF);
+                      c.drawCircle(dx, dy, r, p);
+                  }
+              }
+
+              @Override
+              protected void drawableStateChanged() {
+                  super.drawableStateChanged();
+                  invalidate();
+              }
+          }
+          T6_MENUICON_EOF
+
+          cat > $D/Presence.java <<'T6_PRESENCE_EOF'
+          package com.tekken6.launcher;
+
+          import android.content.Context;
+          import android.os.Handler;
+          import android.os.HandlerThread;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          /**
+           * Status online pengguna yang login (dipakai panel admin "User aktif").
+           * Selama aplikasi terbuka (launcher atau game) dikirim "detak" tiap 30 detik ke profiles/{uid}
+           * (online=true + lastSeen jam server). Saat aplikasi ditinggalkan dikirim online=false.
+           * Panel admin menganggap user online kalau online=true DAN lastSeen < 90 detik lalu.
+           */
+          final class Presence {
+              private Presence() {}
+
+              static final long BEAT_MS = 30000, ONLINE_WINDOW_MS = 90000;
+              private static Handler bg;
+              private static int started;
+              private static boolean fg;
+              /** Launcher sedang membuka game: jangan kirim "offline" saat launcher berpindah ke latar belakang. */
+              static volatile boolean handoff;
+
+              private static final Runnable BEAT = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (!fg) return;
+                      send(true);
+                      bg.postDelayed(this, BEAT_MS);
+                  }
+              };
+              private static final Runnable GO_OFFLINE = () -> {
+                  if (!fg) send(false);
+              };
+
+              private static synchronized Handler h() {
+                  if (bg == null) {
+                      HandlerThread t = new HandlerThread("t6-presence");
+                      t.start();
+                      bg = new Handler(t.getLooper());
+                  }
+                  return bg;
+              }
+
+              /** Dipanggil dari TekkenApp setiap Activity start/stop (main thread). */
+              static void activityStarted(Context c) {
+                  Auth.init(c);
+                  if (started++ == 0) {
+                      fg = true;
+                      handoff = false;
+                      h().removeCallbacks(GO_OFFLINE);
+                      h().removeCallbacks(BEAT);
+                      h().post(BEAT);
+                  }
+              }
+
+              static void activityStopped() {
+                  if (started > 0 && --started == 0) {
+                      fg = false;
+                      h().removeCallbacks(BEAT);
+                      if (!handoff) h().postDelayed(GO_OFFLINE, 3000);
+                  }
+              }
+
+              /** Kirim detak sekarang (misal tepat setelah login). */
+              static void kick() {
+                  if (!fg) return;
+                  h().removeCallbacks(BEAT);
+                  h().post(BEAT);
+              }
+
+              /** Kirim status offline sekarang (blocking, jangan di main thread) - dipakai sebelum logout. */
+              static void offlineBlocking() {
+                  send(false);
+              }
+
+              private static void send(boolean online) {
+                  if (!Auth.signedIn()) return;
+                  String tok = Auth.token();
+                  String uid = Auth.uid();
+                  if (tok == null || uid == null) return;
+                  try {
+                      JSONObject fields = new JSONObject()
+                              .put("online", Cloud.encode(online))
+                              .put("version", Cloud.encode(Version.NAME));
+                      JSONObject w = new JSONObject()
+                              .put("update", new JSONObject().put("name", Cloud.ROOT + "/profiles/" + uid).put("fields", fields))
+                              .put("updateMask", new JSONObject().put("fieldPaths", new JSONArray().put("online").put("version")))
+                              .put("updateTransforms", new JSONArray().put(new JSONObject().put("fieldPath", "lastSeen").put("setToServerValue", "REQUEST_TIME")))
+                              .put("currentDocument", new JSONObject().put("exists", true));
+                      Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString(), tok);
+                  } catch (Exception ignored) {
+                      // detak berikutnya dicoba lagi
+                  }
+              }
+          }
+          T6_PRESENCE_EOF
+
+          cat > $D/Screen.java <<'T6_SCREEN_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          /** Kerangka layar bersama untuk Komunitas, Login, Application Update dan Panel Admin. */
+          final class Screen {
+              private Screen() {}
+
+              /** true kalau data Firebase sudah dimuat. Kalau belum (proses dimulai ulang sistem) kembali ke launcher. */
+              static boolean ready(Activity a) {
+                  if (!CloudPrefs.get(a).isReady()) {
+                      a.startActivity(new Intent(a, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                      a.finish();
+                      return false;
+                  }
+                  Theme.load(a);
+                  Auth.init(a);
+                  Ui.lightBars(a);
+                  return true;
+              }
+
+              /** Akar layar (latar tema + jarak aman notch). */
+              static LinearLayout root(final Activity a) {
+                  final int p = Ui.dp(a, 16);
+                  final int extra = Ui.hand() ? Ui.dp(a, 10) : 0;
+                  LinearLayout root = new LinearLayout(a);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackground(Ui.page());
+                  root.setPadding(p + extra, p, p, p);
+                  root.setOnApplyWindowInsetsListener((v, ins) -> {
+                      v.setPadding(p + extra + ins.getSystemWindowInsetLeft(), p + ins.getSystemWindowInsetTop(),
+                              p + ins.getSystemWindowInsetRight(), p + ins.getSystemWindowInsetBottom());
+                      return ins;
+                  });
+                  return root;
+              }
+
+              /** Baris kepala: KEMBALI + judul. Mengembalikan baris supaya bisa ditambah tombol lain. */
+              static LinearLayout header(final Activity a, String title) {
+                  LinearLayout head = new LinearLayout(a);
+                  head.setOrientation(LinearLayout.VERTICAL);
+                  LinearLayout top = new LinearLayout(a);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView back = Ui.label(a, "‹  KEMBALI", 15, Ui.TEXT, true);
+                  back.setPadding(0, Ui.dp(a, 8), Ui.dp(a, 16), Ui.dp(a, 8));
+                  back.setClickable(true);
+                  back.setOnClickListener(v -> a.finish());
+                  top.addView(back);
+                  top.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+                  head.addView(top);
+                  TextView t = Ui.title(a, title, 24, Ui.RED);
+                  t.setLetterSpacing(0.03f);
+                  Ui.tilt(t, -1.5f);
+                  Ui.auroraText(t);
+                  LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  tp.topMargin = Ui.dp(a, 2);
+                  head.addView(t, tp);
+                  return head;
+              }
+
+              static LinearLayout card(Activity a) {
+                  LinearLayout c = new LinearLayout(a);
+                  c.setOrientation(LinearLayout.VERTICAL);
+                  int pad = Ui.dp(a, 16), sh = Ui.dp(a, 5);
+                  c.setPadding(pad, pad, pad + sh, pad + sh);
+                  c.setBackground(Ui.paperCard(a));
+                  return c;
+              }
+
+              static ScrollView scroll(Activity a, View content) {
+                  ScrollView s = new ScrollView(a);
+                  s.setFillViewport(true);
+                  s.addView(content, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  return s;
+              }
+
+              static LinearLayout.LayoutParams mp(Activity a, int topDp) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  p.topMargin = Ui.dp(a, topDp);
+                  return p;
+              }
+
+              /** Kolom isian bergaya tema. */
+              static EditText field(Activity a, String hint, int type, boolean multi) {
+                  EditText e = new EditText(a);
+                  e.setHint(hint);
+                  e.setTextColor(Ui.TEXT);
+                  e.setHintTextColor(Ui.MUTED);
+                  e.setTypeface(Ui.hand(a, false));
+                  e.setTextSize(16 * Theme.cur.textScale());
+                  e.setInputType(type | (multi ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
+                  if (multi) {
+                      e.setMinLines(4);
+                      e.setGravity(Gravity.TOP | Gravity.START);
+                  } else e.setSingleLine(true);
+                  int ip = Ui.dp(a, 12);
+                  e.setPadding(ip, Ui.dp(a, 11), ip, Ui.dp(a, 11));
+                  e.setBackground(Ui.round(Ui.hand() ? 0xFFFFFFFF : Ui.SOFT, Ui.dp(a, 10), Ui.dp(a, 2), Ui.INK));
+                  return e;
+              }
+
+              @SuppressWarnings("deprecation")
+              static AlertDialog.Builder dialog(Activity a) {
+                  return new AlertDialog.Builder(a, Theme.cur.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);
+              }
+
+              static void fade(Activity a) {
+                  a.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+              }
+          }
+          T6_SCREEN_EOF
+
+          cat > $D/UpdateActivity.java <<'T6_UPDATEACTIVITY_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.content.pm.PackageInstaller;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+
+          import java.io.OutputStream;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          /** Menu "Application Update": daftar versi yang diterbitkan admin + unduh & pasang. */
+          public class UpdateActivity extends Activity {
+              static final String ACTION_INSTALLED = "com.tekken6.launcher.INSTALL_STATUS";
+              private static volatile boolean installing;
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private LinearLayout list;
+              private TextView status;
+              private Updates.Info pendingInstall;
+
+              /** Cek ringan apakah ada versi lebih baru (untuk titik merah di menu utama). Blocking. */
+              static boolean hasNewer() {
+                  try {
+                      List<Updates.Info> l = Updates.list(1);
+                      return !l.isEmpty() && Updates.compare(l.get(0).version, Version.NAME) > 0;
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (!Screen.ready(this)) return;
+                  LinearLayout root = Screen.root(this);
+                  root.addView(Screen.header(this, "APPLICATION UPDATE"));
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  status = Ui.label(this, "Versi terpasang: " + Version.NAME, 13, Ui.MUTED, true);
+                  col.addView(status, Screen.mp(this, 6));
+                  list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  col.addView(list, Screen.mp(this, 4));
+                  root.addView(Screen.scroll(this, col), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  setContentView(root);
+                  handleStatus(getIntent());
+                  load();
+              }
+
+              @Override
+              protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  handleStatus(i);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  // kembali dari layar izin "Instal aplikasi tidak dikenal"
+                  if (pendingInstall != null && canInstall()) {
+                      Updates.Info u = pendingInstall;
+                      pendingInstall = null;
+                      install(u, null, null);
+                  }
+              }
+
+              private void load() {
+                  list.removeAllViews();
+                  TextView wait = Ui.label(this, "Memuat daftar update dari server...", 14, Ui.MUTED, false);
+                  wait.setGravity(Gravity.CENTER);
+                  wait.setPadding(0, Ui.dp(this, 30), 0, Ui.dp(this, 30));
+                  list.addView(wait);
+                  new Thread(() -> {
+                      List<Updates.Info> l = null;
+                      String err = null;
+                      try {
+                          l = Updates.list(20);
+                      } catch (Exception e) {
+                          err = e.getMessage();
+                      }
+                      final List<Updates.Info> fl = l;
+                      final String fe = err;
+                      main.post(() -> {
+                          if (!isFinishing()) show(fl, fe);
+                      });
+                  }).start();
+              }
+
+              private void show(List<Updates.Info> l, String err) {
+                  list.removeAllViews();
+                  if (err != null || l == null || l.isEmpty()) {
+                      LinearLayout c = Screen.card(this);
+                      c.addView(LauncherActivity.section(this, err != null ? "GAGAL MEMUAT" : "BELUM ADA UPDATE"));
+                      c.addView(Ui.label(this, err != null ? err : "Aplikasi kamu sudah versi terbaru (" + Version.NAME + "). Update baru dari admin akan muncul di sini.",
+                              14, Ui.TEXT, false), Screen.mp(this, 8));
+                      TextView again = Ui.button(this, "MUAT ULANG", Ui.SOFT, Ui.TEXT, 0);
+                      again.setOnClickListener(v -> load());
+                      c.addView(again, Screen.mp(this, 12));
+                      list.addView(c, Screen.mp(this, 14));
+                      return;
+                  }
+                  boolean newest = true;
+                  for (Updates.Info u : l) {
+                      list.addView(card(u, newest), Screen.mp(this, 14));
+                      newest = false;
+                  }
+                  int cmp = Updates.compare(l.get(0).version, Version.NAME);
+                  status.setText("Versi terpasang: " + Version.NAME + (cmp > 0 ? "   •   versi " + l.get(0).version + " tersedia" : "   •   sudah terbaru"));
+                  status.setTextColor(cmp > 0 ? Ui.RED : Ui.OK);
+              }
+
+              private View card(final Updates.Info u, boolean newest) {
+                  LinearLayout c = Screen.card(this);
+                  LinearLayout top = new LinearLayout(this);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView v = Ui.title(this, "V" + u.version, 22, Ui.TEXT);
+                  top.addView(v);
+                  int cmp = Updates.compare(u.version, Version.NAME);
+                  String tag = cmp == 0 ? "TERPASANG" : cmp > 0 ? (newest ? "BARU" : "") : "LAMA";
+                  if (!tag.isEmpty()) {
+                      TextView t = Ui.label(this, tag, 11, cmp > 0 ? Ui.ON_RED : Ui.TEXT, true);
+                      t.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2));
+                      t.setBackground(Ui.round(cmp > 0 ? Ui.RED : Ui.SOFT, Ui.dp(this, 10), 0, 0));
+                      LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      tp.leftMargin = Ui.dp(this, 10);
+                      top.addView(t, tp);
+                  }
+                  c.addView(top);
+                  String date = u.publishedAt > 0 ? new SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(new Date(u.publishedAt)) : "";
+                  c.addView(Ui.label(this, date + "   •   " + Updates.size(u.size) + (u.by.isEmpty() ? "" : "   •   oleh " + u.by), 12, Ui.MUTED, false), Screen.mp(this, 4));
+                  c.addView(LauncherActivity.section(this, "YANG BARU"), Screen.mp(this, 12));
+                  c.addView(Ui.label(this, u.notes, 14, Ui.TEXT, false), Screen.mp(this, 6));
+
+                  final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  bar.setMax(1000);
+                  bar.setVisibility(View.GONE);
+                  c.addView(bar, Screen.mp(this, 10));
+                  final TextView btn = Ui.button(this, cmp > 0 ? "UNDUH & PASANG" : cmp == 0 ? "PASANG ULANG" : "PASANG VERSI INI",
+                          cmp > 0 ? Ui.RED : Ui.SOFT, cmp > 0 ? Ui.ON_RED : Ui.TEXT, 0);
+                  if (cmp > 0) btn.setTypeface(Ui.marker(this));
+                  btn.setOnClickListener(x -> install(u, btn, bar));
+                  c.addView(btn, Screen.mp(this, 12));
+
+                  if (Auth.isAdmin()) {
+                      TextView del = Ui.label(this, "Hapus update ini (admin)", 12, Ui.RED, true);
+                      del.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 2));
+                      del.setClickable(true);
+                      del.setOnClickListener(x -> Screen.dialog(this)
+                              .setTitle("Hapus update V" + u.version + "?")
+                              .setMessage("File dan keterangan update dihapus dari server.")
+                              .setPositiveButton("Hapus", (d, w) -> new Thread(() -> {
+                                  String err = null;
+                                  try {
+                                      Updates.delete(u);
+                                  } catch (Exception e) {
+                                      err = e.getMessage();
+                                  }
+                                  final String fe = err;
+                                  main.post(() -> {
+                                      if (fe != null) Notif.err(this, "Gagal menghapus", fe);
+                                      else {
+                                          Notif.ok(this, "Update dihapus", "V" + u.version);
+                                          load();
+                                      }
+                                  });
+                              }).start())
+                              .setNegativeButton("Batal", null)
+                              .show());
+                      c.addView(del);
+                  }
+                  return c;
+              }
+
+              // ------------------------------------------------------------------- pasang
+
+              private boolean canInstall() {
+                  return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+              }
+
+              private void install(final Updates.Info u, final TextView btn, final ProgressBar bar) {
+                  if (installing) {
+                      Notif.warn(this, "Sedang mengunduh", "Tunggu unduhan yang berjalan selesai.");
+                      return;
+                  }
+                  if (!canInstall()) {
+                      pendingInstall = u;
+                      Notif.info(this, "Izin diperlukan", "Izinkan \"Instal aplikasi tidak dikenal\" untuk Tekken 6, lalu kembali.");
+                      try {
+                          startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                      } catch (Exception e) {
+                          startActivity(new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
+                      }
+                      return;
+                  }
+                  installing = true;
+                  if (btn != null) {
+                      btn.setEnabled(false);
+                      btn.setText("MENGUNDUH 0%");
+                  }
+                  if (bar != null) bar.setVisibility(View.VISIBLE);
+                  Notif.info(this, "Mengunduh V" + u.version, Updates.size(u.size) + " dari server. Jangan tutup layar ini.");
+                  new Thread(() -> {
+                      String err = null;
+                      PackageInstaller.Session s = null;
+                      try {
+                          PackageInstaller pi = getPackageManager().getPackageInstaller();
+                          PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                          sp.setAppPackageName(getPackageName());
+                          sp.setSize(u.size);
+                          int id = pi.createSession(sp);
+                          s = pi.openSession(id);
+                          try (OutputStream out = s.openWrite("tekken6.apk", 0, u.size)) {
+                              final long[] last = {0};
+                              Updates.download(u, out, (done, total) -> {
+                                  long now = System.currentTimeMillis();
+                                  if (now - last[0] < 200 && done < total) return;
+                                  last[0] = now;
+                                  final int pm = total > 0 ? (int) (done * 1000 / total) : 0;
+                                  main.post(() -> {
+                                      if (bar != null) bar.setProgress(pm);
+                                      if (btn != null) btn.setText(pm >= 1000 ? "MEMASANG..." : "MENGUNDUH " + (pm / 10) + "%");
+                                  });
+                              });
+                              s.fsync(out);
+                          }
+                          Intent cb = new Intent(this, UpdateActivity.class).setAction(ACTION_INSTALLED)
+                                  .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                          int fl = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                          PendingIntent p = PendingIntent.getActivity(this, 7, cb, fl);
+                          s.commit(p.getIntentSender());
+                          s.close();
+                          s = null;
+                      } catch (Exception e) {
+                          err = e.getMessage();
+                          if (s != null) {
+                              try {
+                                  s.abandon();
+                              } catch (Exception ignored) {
+                                  // abaikan
+                              }
+                          }
+                      }
+                      final String fe = err;
+                      main.post(() -> {
+                          installing = fe == null; // tetap true sampai sistem menjawab
+                          if (fe != null) {
+                              installing = false;
+                              if (btn != null) {
+                                  btn.setEnabled(true);
+                                  btn.setText("COBA LAGI");
+                              }
+                              if (bar != null) bar.setVisibility(View.GONE);
+                              Notif.err(this, "Update gagal", fe);
+                          }
+                      });
+                  }).start();
+              }
+
+              private void handleStatus(Intent i) {
+                  if (i == null || !ACTION_INSTALLED.equals(i.getAction())) return;
+                  int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
+                  if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                      Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                      if (confirm != null) {
+                          confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          try {
+                              startActivity(confirm);
+                          } catch (Exception e) {
+                              installing = false;
+                              Notif.err(this, "Update gagal", "Layar pemasangan tidak bisa dibuka.");
+                          }
+                      }
+                      return;
+                  }
+                  installing = false;
+                  if (st == PackageInstaller.STATUS_SUCCESS) {
+                      Notif.ok(this, "Update terpasang", "Buka ulang aplikasi untuk memakai versi baru.");
+                  } else if (st == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                      Notif.warn(this, "Pemasangan dibatalkan", "Ketuk tombol pasang lagi kapan saja.");
+                      load();
+                  } else {
+                      String m = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                      String why = st == PackageInstaller.STATUS_FAILURE_CONFLICT || st == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                              ? "APK ditandatangani kunci berbeda / tidak cocok dengan aplikasi ini."
+                              : st == PackageInstaller.STATUS_FAILURE_STORAGE ? "Penyimpanan HP penuh." : (m == null ? "kode " + st : m);
+                      Notif.err(this, "Update gagal dipasang", why);
+                      load();
+                  }
+              }
+
+              @Override
+              public void finish() {
+                  super.finish();
+                  Screen.fade(this);
+              }
+          }
+          T6_UPDATEACTIVITY_EOF
+
+          cat > $D/Updates.java <<'T6_UPDATES_EOF'
+          package com.tekken6.launcher;
+
+          import android.content.Context;
+          import android.content.pm.PackageInfo;
+          import android.net.Uri;
+          import android.util.Base64;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+
+          /**
+           * Update aplikasi lewat Firebase Cloud Firestore (tanpa Firebase Storage, jadi tetap gratis):
+           *   app_updates/{id}                -> version, notes, fileName, size, sha256, chunks, publishedAt, by
+           *   app_updates/{id}/chunks/{nomor} -> data (bytes, maks ~750 KB per potongan)
+           * Dokumen utama ditulis TERAKHIR, jadi update yang belum selesai diunggah tidak pernah tampil.
+           */
+          final class Updates {
+              private Updates() {}
+
+              static final String COLL = "app_updates";
+              static final int CHUNK = 750 * 1024;
+
+              static final class Info {
+                  String id, version, notes, fileName, by;
+                  long size, publishedAt;
+                  int chunks;
+                  String sha256;
+              }
+
+              interface Progress {
+                  /** Dipanggil dari thread latar. */
+                  void step(long done, long total);
+              }
+
+              // ------------------------------------------------------------------ versi
+
+              /** Bandingkan "1.0.10" vs "1.0.9" per angka. >0 kalau a lebih baru. */
+              static int compare(String a, String b) {
+                  String[] x = clean(a).split("\\."), y = clean(b).split("\\.");
+                  for (int i = 0; i < Math.max(x.length, y.length); i++) {
+                      long p = i < x.length ? num(x[i]) : 0, q = i < y.length ? num(y[i]) : 0;
+                      if (p != q) return p > q ? 1 : -1;
+                  }
+                  return 0;
+              }
+
+              private static String clean(String v) {
+                  v = v == null ? "" : v.trim();
+                  if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
+                  return v.isEmpty() ? "0" : v;
+              }
+
+              private static long num(String s) {
+                  StringBuilder d = new StringBuilder();
+                  for (char c : s.toCharArray()) {
+                      if (Character.isDigit(c)) d.append(c);
+                      else break;
+                  }
+                  try {
+                      return d.length() == 0 ? 0 : Long.parseLong(d.toString());
+                  } catch (NumberFormatException e) {
+                      return 0;
+                  }
+              }
+
+              static boolean validVersion(String v) {
+                  return v != null && clean(v).matches("[0-9]+(\\.[0-9]+){0,3}");
+              }
+
+              // ------------------------------------------------------------------- daftar
+
+              /** Daftar update terbaru dulu. Blocking. Melempar Exception berisi pesan pengguna kalau gagal. */
+              static List<Info> list(int limit) throws Exception {
+                  JSONObject q = new JSONObject()
+                          .put("from", new JSONArray().put(new JSONObject().put("collectionId", COLL)))
+                          .put("orderBy", new JSONArray().put(new JSONObject().put("field", new JSONObject().put("fieldPath", "publishedAt")).put("direction", "DESCENDING")))
+                          .put("limit", limit);
+                  Cloud.Res r = Cloud.post(":runQuery", new JSONObject().put("structuredQuery", q).toString(), Auth.signedIn() ? Auth.token() : null);
+                  if (!r.ok()) throw new Exception(Cloud.explain(r));
+                  JSONArray arr = new JSONArray(r.body);
+                  List<Info> out = new ArrayList<>();
+                  for (int i = 0; i < arr.length(); i++) {
+                      JSONObject d = arr.optJSONObject(i) == null ? null : arr.optJSONObject(i).optJSONObject("document");
+                      if (d == null) continue;
+                      JSONObject f = d.optJSONObject("fields");
+                      if (f == null) continue;
+                      Info u = new Info();
+                      String n = d.optString("name");
+                      u.id = n.substring(n.lastIndexOf('/') + 1);
+                      u.version = s(f, "version");
+                      u.notes = s(f, "notes");
+                      u.fileName = s(f, "fileName");
+                      u.by = s(f, "by");
+                      u.sha256 = s(f, "sha256");
+                      u.size = l(f, "size");
+                      u.chunks = (int) l(f, "chunks");
+                      u.publishedAt = Cloud.parseTs(s(f, "publishedAt"));
+                      if (u.chunks > 0) out.add(u);
+                  }
+                  return out;
+              }
+
+              private static String s(JSONObject f, String k) {
+                  Object v = Cloud.decode(f.optJSONObject(k));
+                  return v == null ? "" : String.valueOf(v);
+              }
+
+              private static long l(JSONObject f, String k) {
+                  Object v = Cloud.decode(f.optJSONObject(k));
+                  return v instanceof Number ? ((Number) v).longValue() : 0;
+              }
+
+              // ---------------------------------------------------------------- admin
+
+              /** Salin APK pilihan admin ke cache sementara + periksa apakah benar APK Tekken 6 Launcher. */
+              static File stage(Context c, Uri uri, String[] outInfo) throws Exception {
+                  File f = new File(c.getCacheDir(), "t6-upload.apk");
+                  try (InputStream in = c.getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(f)) {
+                      if (in == null) throw new Exception("File tidak bisa dibuka.");
+                      byte[] buf = new byte[65536];
+                      int n;
+                      while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                  }
+                  if (f.length() < 1024) throw new Exception("File terlalu kecil, bukan APK.");
+                  PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(f.getAbsolutePath(), 0);
+                  if (pi == null) {
+                      f.delete();
+                      throw new Exception("File ini bukan APK Android yang valid.");
+                  }
+                  if (!c.getPackageName().equals(pi.packageName)) {
+                      f.delete();
+                      throw new Exception("Ini bukan APK Tekken 6 Launcher (package " + pi.packageName + ").");
+                  }
+                  outInfo[0] = pi.versionName;
+                  return f;
+              }
+
+              /** Unggah APK lalu terbitkan. Blocking, khusus admin. */
+              static void publish(File apk, String fileName, String version, String notes, Progress pr) throws Exception {
+                  String tok = Auth.token();
+                  if (tok == null || !Auth.isAdmin()) throw new Exception("Hanya admin yang boleh menerbitkan update.");
+                  String id = "v" + clean(version).replace('.', '_') + "-" + rnd();
+                  long total = apk.length();
+                  int chunks = (int) ((total + CHUNK - 1) / CHUNK);
+                  MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                  try (InputStream in = new FileInputStream(apk)) {
+                      byte[] buf = new byte[CHUNK];
+                      long done = 0;
+                      for (int i = 0; i < chunks; i++) {
+                          int len = 0, n;
+                          while (len < CHUNK && (n = in.read(buf, len, CHUNK - len)) > 0) len += n;
+                          sha.update(buf, 0, len);
+                          String b64 = Base64.encodeToString(buf, 0, len, Base64.NO_WRAP);
+                          JSONObject w = new JSONObject().put("update", new JSONObject()
+                                  .put("name", Cloud.ROOT + "/" + COLL + "/" + id + "/chunks/" + i)
+                                  .put("fields", new JSONObject().put("data", new JSONObject().put("bytesValue", b64))));
+                          Cloud.Res r = null;
+                          for (int attempt = 0; attempt < 3; attempt++) {
+                              r = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString(), Auth.token());
+                              if (r.ok()) break;
+                              Thread.sleep(1500L * (attempt + 1));
+                          }
+                          if (r == null || !r.ok()) throw new Exception("Unggah potongan " + (i + 1) + "/" + chunks + " gagal: " + Cloud.explain(r));
+                          done += len;
+                          if (pr != null) pr.step(done, total);
+                      }
+                  }
+                  StringBuilder hex = new StringBuilder();
+                  for (byte b : sha.digest()) hex.append(String.format(Locale.US, "%02x", b & 0xFF));
+                  JSONObject fields = new JSONObject()
+                          .put("version", Cloud.encode(clean(version)))
+                          .put("notes", Cloud.encode(notes))
+                          .put("fileName", Cloud.encode(fileName))
+                          .put("size", Cloud.encode(total))
+                          .put("chunks", Cloud.encode((long) chunks))
+                          .put("sha256", Cloud.encode(hex.toString()))
+                          .put("by", Cloud.encode(Auth.name()));
+                  JSONObject w = new JSONObject()
+                          .put("update", new JSONObject().put("name", Cloud.ROOT + "/" + COLL + "/" + id).put("fields", fields))
+                          .put("updateTransforms", new JSONArray().put(new JSONObject().put("fieldPath", "publishedAt").put("setToServerValue", "REQUEST_TIME")))
+                          .put("currentDocument", new JSONObject().put("exists", false));
+                  Cloud.Res r = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(w)).toString(), Auth.token());
+                  if (!r.ok()) throw new Exception("Gagal menerbitkan: " + Cloud.explain(r));
+              }
+
+              /** Hapus update (potongan file + data). Khusus admin. */
+              static void delete(Info u) throws Exception {
+                  String tok = Auth.token();
+                  if (tok == null || !Auth.isAdmin()) throw new Exception("Hanya admin.");
+                  JSONArray writes = new JSONArray();
+                  writes.put(new JSONObject().put("delete", Cloud.ROOT + "/" + COLL + "/" + u.id));
+                  for (int i = 0; i < u.chunks; i++) writes.put(new JSONObject().put("delete", Cloud.ROOT + "/" + COLL + "/" + u.id + "/chunks/" + i));
+                  Cloud.Res r = Cloud.post(":commit", new JSONObject().put("writes", writes).toString(), tok);
+                  if (!r.ok()) throw new Exception(Cloud.explain(r));
+              }
+
+              // ------------------------------------------------------------- unduh
+
+              /** Unduh semua potongan ke stream (misal sesi PackageInstaller) + cek SHA-256. Blocking. */
+              static void download(Info u, OutputStream out, Progress pr) throws Exception {
+                  MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                  long done = 0;
+                  for (int i = 0; i < u.chunks; i++) {
+                      Cloud.Res r = null;
+                      for (int attempt = 0; attempt < 3; attempt++) {
+                          r = Cloud.get(COLL + "/" + u.id + "/chunks/" + i, Auth.signedIn() ? Auth.token() : null);
+                          if (r.ok()) break;
+                          Thread.sleep(1500L * (attempt + 1));
+                      }
+                      if (r == null || !r.ok()) throw new Exception("Unduh potongan " + (i + 1) + "/" + u.chunks + " gagal: " + Cloud.explain(r));
+                      JSONObject f = new JSONObject(r.body).getJSONObject("fields");
+                      byte[] b = Base64.decode(f.getJSONObject("data").getString("bytesValue"), Base64.DEFAULT);
+                      sha.update(b);
+                      out.write(b);
+                      done += b.length;
+                      if (pr != null) pr.step(done, u.size);
+                  }
+                  StringBuilder hex = new StringBuilder();
+                  for (byte x : sha.digest()) hex.append(String.format(Locale.US, "%02x", x & 0xFF));
+                  if (u.sha256 != null && !u.sha256.isEmpty() && !u.sha256.equalsIgnoreCase(hex.toString()))
+                      throw new Exception("File rusak saat diunduh (checksum tidak cocok). Coba lagi.");
+              }
+
+              static String size(long b) {
+                  if (b >= 1024 * 1024) return String.format(Locale.US, "%.1f MB", b / 1048576.0);
+                  if (b >= 1024) return String.format(Locale.US, "%.0f KB", b / 1024.0);
+                  return b + " B";
+              }
+
+              private static String rnd() {
+                  final String a = "abcdefghijklmnopqrstuvwxyz0123456789";
+                  SecureRandom r = new SecureRandom();
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < 6; i++) sb.append(a.charAt(r.nextInt(a.length())));
+                  return sb.toString();
+              }
+          }
+          T6_UPDATES_EOF
+
 
           mkdir -p _t6tools
           cat > _t6tools/patch_manifest.py <<'T6_PATCH_MANIFEST_EOF'
@@ -6280,15 +8386,26 @@ jobs:
           })
           app.insert(1, settings)
 
-          # 5. Chat global layar penuh.
-          chat = ET.Element("activity", {
-              a("name"): "com.tekken6.launcher.ChatActivity",
-              a("exported"): "false",
-              a("theme"): "@android:style/Theme.Material.NoActionBar",
-              a("windowSoftInputMode"): "adjustResize|stateHidden",
-              a("configChanges"): "orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize|uiMode|density",
-          })
-          app.insert(2, chat)
+          # 5. Menu baru: komunitas (chat), login, application update, panel admin.
+          for i, (cls, extra) in enumerate((
+              ("CommunityActivity", {}),
+              ("LoginActivity", {}),
+              ("UpdateActivity", {a("launchMode"): "singleTop"}),
+              ("AdminActivity", {}),
+          )):
+              attrs = {
+                  a("name"): "com.tekken6.launcher." + cls,
+                  a("exported"): "false",
+                  a("theme"): "@android:style/Theme.Material.NoActionBar",
+                  a("windowSoftInputMode"): "adjustResize|stateHidden",
+                  a("configChanges"): "orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize|uiMode|density",
+              }
+              attrs.update(extra)
+              app.insert(2 + i, ET.Element("activity", attrs))
+
+          # Izin memasang APK update yang diunduh dari menu Application Update.
+          if not any(el.tag == "uses-permission" and el.get(a("name")) == "android.permission.REQUEST_INSTALL_PACKAGES" for el in root):
+              root.insert(0, ET.Element("uses-permission", {a("name"): "android.permission.REQUEST_INSTALL_PACKAGES"}))
 
           tree.write(path, encoding="utf-8", xml_declaration=True)
           print("manifest dipatch:", path)
@@ -6564,8 +8681,31 @@ jobs:
           app_id = client["client_info"]["mobilesdk_app_id"]
           assert project and api_key.startswith("AIza"), "project_id / api_key tidak valid"
 
+          # Web Client ID untuk Login Google (oauth_client tipe 3). Kalau belum ada di json, tanya Firebase Auth.
+          web_id = None
+          for oc in client.get("oauth_client", []) + [o for s_ in client.get("services", {}).values() if isinstance(s_, dict)
+                                                      for o in s_.get("other_platform_oauth_client", [])]:
+              if oc.get("client_type") == 3:
+                  web_id = oc["client_id"]
+                  break
+          if web_id is None:
+              try:
+                  import urllib.request
+                  req = urllib.request.Request(
+                      "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=" + api_key,
+                      data=json.dumps({"providerId": "google.com", "continueUri": "http://localhost"}).encode(),
+                      headers={"Content-Type": "application/json"})
+                  uri = json.load(urllib.request.urlopen(req, timeout=20)).get("authUri", "")
+                  import urllib.parse
+                  web_id = urllib.parse.parse_qs(urllib.parse.urlparse(uri).query).get("client_id", [None])[0]
+              except Exception as e:
+                  print("Peringatan: Web Client ID tidak bisa diambil dari Firebase:", e)
+          if not web_id:
+              web_id = "1002554204861-uunem8qfs18r3u83pva0e61fuu41c58d.apps.googleusercontent.com"
+          print("Web Client ID (Login Google):", web_id)
+
           s = open(cloud_java, encoding="utf-8").read()
-          for k, v in (("@@FB_PROJECT_ID@@", project), ("@@FB_API_KEY@@", api_key), ("@@FB_APP_ID@@", app_id)):
+          for k, v in (("@@FB_PROJECT_ID@@", project), ("@@FB_API_KEY@@", api_key), ("@@FB_APP_ID@@", app_id), ("@@FB_WEB_CLIENT_ID@@", web_id)):
               assert k in s, k + " tidak ditemukan di Cloud.java"
               s = s.replace(k, v)
           open(cloud_java, "w", encoding="utf-8").write(s)
@@ -6578,22 +8718,62 @@ jobs:
           rules_version = '2';
           service cloud.firestore {
             match /databases/{database}/documents {
-              // Data aplikasi per perangkat (tema, setelan, game terakhir, nama chat)
+              function signedIn() { return request.auth != null; }
+              // Admin = akun Wappykuy (login username/password -> email wappykuy@tekken6mobile.app)
+              function isAdmin() { return signedIn() && request.auth.token.email == 'wappykuy@tekken6mobile.app'; }
+
+              // Data aplikasi per perangkat (tema, setelan, game terakhir, sesi login). Hanya bisa dibaca per ID, tidak bisa didaftar.
               match /users/{device} {
-                allow read: if device.size() <= 40;
-                allow write: if device.size() <= 40 && request.resource.data.size() <= 200;
+                allow get: if device.size() <= 40;
+                allow create, update: if device.size() <= 40 && request.resource.data.size() <= 200;
               }
-              // Chat global: semua boleh baca & kirim; pesan tidak bisa diubah/dihapus dari aplikasi
+
+              // Username unik (huruf kecil) -> uid pemiliknya
+              match /usernames/{name} {
+                allow get: if true;
+                allow list: if isAdmin();
+                allow create: if signedIn()
+                  && name.matches('^[a-z0-9_.]{3,20}$')
+                  && request.resource.data.keys().hasOnly(['uid'])
+                  && request.resource.data.uid == request.auth.uid
+                  && (name != 'wappykuy' || isAdmin());
+                allow delete: if isAdmin();
+              }
+
+              // Profil akun + status online (dibaca panel admin)
+              match /profiles/{uid} {
+                allow get: if signedIn();
+                allow list: if isAdmin();
+                allow create, update: if signedIn() && request.auth.uid == uid
+                  && request.resource.data.keys().hasOnly(['username', 'provider', 'online', 'version', 'lastSeen', 'createdAt'])
+                  && request.resource.data.username is string
+                  && get(/databases/$(database)/documents/usernames/$(request.resource.data.username.lower())).data.uid == request.auth.uid
+                  && request.resource.data.lastSeen == request.time;
+                allow delete: if isAdmin();
+              }
+
+              // Chat TEKKEN6 MOBILE COMMUNITY: wajib login, nama = username akun, admin boleh menghapus pesan
               match /global_chat/{msg} {
-                allow read: if true;
-                allow create: if request.resource.data.keys().hasOnly(['name', 'text', 'uid', 'ts'])
-                  && request.resource.data.name is string
-                  && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 20
+                allow read: if signedIn();
+                allow create: if signedIn()
+                  && request.resource.data.keys().hasOnly(['name', 'text', 'uid', 'ts'])
+                  && request.resource.data.uid == request.auth.uid
+                  && request.resource.data.name == get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.username
                   && request.resource.data.text is string
                   && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 300
-                  && request.resource.data.uid is string && request.resource.data.uid.size() <= 40
                   && request.resource.data.ts == request.time;
-                allow update, delete: if false;
+                allow update: if false;
+                allow delete: if isAdmin();
+              }
+
+              // Application Update: semua boleh membaca & mengunduh, hanya admin yang menerbitkan / menghapus
+              match /app_updates/{id} {
+                allow read: if true;
+                allow write: if isAdmin();
+                match /chunks/{n} {
+                  allow read: if true;
+                  allow write: if isAdmin();
+                }
               }
             }
           }
@@ -6648,7 +8828,10 @@ jobs:
           python3 _t6tools/patch_toast.py ppsspp/android/src/org/ppsspp/ppsspp/PpssppActivity.java
           grep -q "T6OSD" ppsspp/Common/System/OSD.cpp || { echo "::error::Patch OSD gagal"; exit 1; }
           grep -q "com.tekken6.launcher.Notif.fromNative" ppsspp/android/src/org/ppsspp/ppsspp/PpssppActivity.java || { echo "::error::Patch toast gagal"; exit 1; }
-          grep -q "com.tekken6.launcher.ChatActivity" ppsspp/android/AndroidManifest.xml || { echo "::error::ChatActivity tidak ada di manifest"; exit 1; }
+          for A in CommunityActivity LoginActivity UpdateActivity AdminActivity; do
+            grep -q "com.tekken6.launcher.$A" ppsspp/android/AndroidManifest.xml || { echo "::error::$A tidak ada di manifest"; exit 1; }
+          done
+          grep -q "REQUEST_INSTALL_PACKAGES" ppsspp/android/AndroidManifest.xml || { echo "::error::Izin pasang update tidak ada"; exit 1; }
 
           # --- 3. Gradle: package id sendiri + hanya arm64 (build jauh lebih cepat) ---
           G=ppsspp/android/build.gradle.kts
@@ -6656,6 +8839,9 @@ jobs:
           sed -i 's|listOf("armeabi-v7a", "arm64-v8a", "x86_64")|listOf("arm64-v8a")|' "$G"
           test "$(grep -c 'applicationId = "com.tekken6.launcher"' "$G")" -ge 2 || { echo "::error::Patch applicationId gagal (build.gradle.kts berubah?)"; exit 1; }
           grep -q 'abiFilters.addAll(listOf("arm64-v8a"))' "$G" || { echo "::error::Patch ABI gagal (build.gradle.kts berubah?)"; exit 1; }
+          # Login Google (Google Sign-In). Versi 21.3.0 masih mendukung minSdk 21 milik PPSSPP.
+          sed -i '0,/implementation("androidx.appcompat:appcompat:[^"]*")/s||&\n\timplementation("com.google.android.gms:play-services-auth:21.3.0")|' "$G"
+          grep -q 'play-services-auth:21.3.0' "$G" || { echo "::error::Patch dependency Google Sign-In gagal"; exit 1; }
 
           # --- 4. Ikon aplikasi ---
           sudo apt-get update -qq || true
@@ -6725,4 +8911,4 @@ jobs:
           gh release create "$TAG" dist/Tekken6-Launcher.apk \
             --target "$GITHUB_SHA" \
             --title "Tekken 6 Launcher V${APP_VERSION} #${GITHUB_RUN_NUMBER}" \
-            --notes "APK launcher Tekken 6 V${APP_VERSION} (core emulasi PPSSPP ${PPSSPP_TAG}) - Made by Wappykuy. Fitur: chat global & data tersimpan di Firebase. Unduh Tekken6-Launcher.apk di bawah, lalu pasang di HP. File game (ISO/CSO) harus kamu sediakan sendiri."
+            --notes "APK launcher Tekken 6 V${APP_VERSION} (core emulasi PPSSPP ${PPSSPP_TAG}) - Made by Wappykuy. Fitur: menu TEKKEN6 MOBILE COMMUNITY (chat global, login username/password atau Google), Application Update, panel admin, data tersimpan di Firebase. Unduh Tekken6-Launcher.apk di bawah, lalu pasang di HP. File game (ISO/CSO) harus kamu sediakan sendiri."
