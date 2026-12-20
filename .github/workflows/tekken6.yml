@@ -55,6 +55,14 @@
 #     persen (Menyiapkan launcher / Mengecek server / Menyiapkan chat global /
 #     Launcher siap) lalu tombol START LAUNCHER + versi; layar sambutan
 #     "Selamat datang di Tekken 6 Mobile V1.0.4" + penjelasan fitur.
+#   - V1.0.5: mode 1VS1 ONLINE di menu utama, wajib login akun komunitas
+#     (username/password atau Google) sebelum masuk. Lobby: kartu pemain +
+#     rekor menang/kalah, pilih server relay (ping otomatis / server sendiri),
+#     buat room publik/privat (kode 6 huruf), gabung lewat kode atau daftar
+#     room terbuka. Di room: status P1/P2, tombol SIAP, host mulai match,
+#     hitung mundur 3 detik, game dibuka dengan setelan ad hoc + relay
+#     (aemu_postoffice). Di game: NETWORK > BATTLE LOBBY, satu buat sesi,
+#     satu gabung. Menu jeda mode online: KELUAR KE ROOM (tanpa save/load).
 #
 #  Firebase (WAJIB sekali saja di https://console.firebase.google.com):
 #   - Project tekken6mobile-1270f > Firestore Database sudah dibuat.
@@ -62,6 +70,8 @@
 #     ini, cari T6_FIRESTORE_RULES_EOF) lalu Publish. Rules "test mode" bawaan
 #     kedaluwarsa setelah 30 hari dan chat akan berhenti kalau tidak diganti.
 #   - Authentication > Sign-in method: aktifkan "Email/Password" dan "Google".
+#   - V1.0.5: Publish ulang Rules terbaru (tambahan mp_rooms dan mp_players
+#     untuk 1VS1 ONLINE). Tanpa ini room online akan ditolak (PERMISSION_DENIED).
 #   - Project settings > aplikasi Android com.tekken6.launcher: tambahkan sidik
 #     jari SHA-1 & SHA-256 APK (wajib untuk Login Google, kalau tidak muncul
 #     error kode 10).
@@ -100,7 +110,7 @@ env:
   TEKKEN_IDS: ${{ inputs.tekken_ids || 'ULUS10466' }}
   PUBLISH_RELEASE: ${{ inputs.publish_release || 'yes' }}
   # Versi aplikasi (tampil di pojok kiri bawah). Naik satu angka tiap ada fitur baru.
-  APP_VERSION: "1.0.4"
+  APP_VERSION: "1.0.5"
 
 jobs:
   build:
@@ -2426,6 +2436,11 @@ jobs:
               // ---------------------------------------------------------------- ppsspp.ini
 
               static String buildIni(SharedPreferences p) {
+                  return buildIni(p, null);
+              }
+
+              /** extra: baris tambahan {bagian, kunci, nilai} - dipakai mode 1VS1 ONLINE (setelan jaringan). */
+              static String buildIni(SharedPreferences p, String[][] extra) {
                   LinkedHashMap<String, StringBuilder> sec = new LinkedHashMap<>();
 
                   // nilai tetap: tanpa layar sambutan, tanpa cek update, tanpa achievement / peringatan bawaan
@@ -2455,6 +2470,11 @@ jobs:
                   if (on(p, "showspeed")) flags |= 1 << 2;
                   if (on(p, "showbatt")) flags |= 1 << 3;
                   put(sec, G, "iShowStatusFlags", String.valueOf(flags));
+
+                  if (extra != null) for (String[] e : extra) {
+                      // nilai dari luar: tanpa baris baru supaya ini tidak bisa disisipi
+                      if (e != null && e.length == 3 && e[2] != null) put(sec, e[0], e[1], e[2].replace('\n', ' ').replace('\r', ' '));
+                  }
 
                   StringBuilder out = new StringBuilder();
                   for (Map.Entry<String, StringBuilder> e : sec.entrySet()) {
@@ -3454,9 +3474,13 @@ jobs:
               private boolean paused;
               private Runnable afterResume;
 
+              /** Mode 1VS1 ONLINE: emulasi tidak dijeda (lawan tetap terhubung), tanpa simpan/muat state & ulang. */
+              private final boolean online;
+
               PauseMenu(Activity act, GameOverlay overlay) {
                   this.act = act;
                   this.overlay = overlay;
+                  this.online = act.getIntent() != null && act.getIntent().getBooleanExtra(LauncherActivity.EXTRA_ONLINE, false);
               }
 
               boolean isShowing() {
@@ -3470,8 +3494,10 @@ jobs:
 
               void show() {
                   if (isShowing() || act.isFinishing()) return;
-                  tap(Keys.V_PAUSE); // jeda emulasi tanpa menu bawaan PPSSPP
-                  paused = true;
+                  if (!online) {
+                      tap(Keys.V_PAUSE); // jeda emulasi tanpa menu bawaan PPSSPP
+                      paused = true;
+                  }
                   afterResume = null;
 
                   dialog = new Dialog(act, android.R.style.Theme_Translucent_NoTitleBar);
@@ -3542,7 +3568,7 @@ jobs:
                   FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Ui.dp(act, 340), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
                   root.addView(sv, lp);
 
-                  TextView title = Ui.title(act, "Pause", 26, Ui.RED);
+                  TextView title = Ui.title(act, online ? "Menu" : "Pause", 26, Ui.RED);
                   title.setGravity(Gravity.CENTER);
                   Ui.tilt(title, -2f);
                   Ui.auroraText(title);
@@ -3554,6 +3580,15 @@ jobs:
                   resume.setOnClickListener(v -> dialog.dismiss());
                   card.addView(resume, rowParams(12));
 
+                  if (online) {
+                      TextView note = Ui.label(act, "Mode 1VS1 ONLINE: game tetap berjalan supaya lawan tidak terputus. "
+                              + "Simpan/muat state dan ulang game tidak tersedia.", 12, Ui.MUTED, false);
+                      card.addView(note, rowParams(8));
+                      TextView exit = Ui.button(act, "KELUAR KE ROOM", 0, Ui.RED, Ui.RED);
+                      exit.setOnClickListener(v -> closeThen(() -> act.finishAndRemoveTask()));
+                      card.addView(exit, rowParams(8));
+                  }
+
                   LinearLayout r1 = row();
                   TextView save = Ui.button(act, "SIMPAN STATE", Ui.SOFT, Ui.TEXT, 0);
                   save.setOnClickListener(v -> closeThen(() -> tap(Keys.V_SAVE)));
@@ -3561,7 +3596,7 @@ jobs:
                   load.setOnClickListener(v -> closeThen(() -> tap(Keys.V_LOAD)));
                   addHalf(r1, save, true);
                   addHalf(r1, load, false);
-                  card.addView(r1, rowParams(8));
+                  if (!online) card.addView(r1, rowParams(8));
 
                   LinearLayout r2 = row();
                   TextView reset = Ui.button(act, "ULANG GAME", Ui.SOFT, Ui.TEXT, 0);
@@ -3573,7 +3608,7 @@ jobs:
                   exit.setOnClickListener(v -> closeThen(() -> act.finishAndRemoveTask()));
                   addHalf(r2, reset, true);
                   addHalf(r2, exit, false);
-                  card.addView(r2, rowParams(8));
+                  if (!online) card.addView(r2, rowParams(8));
 
                   // ganti kontrol gerak langsung dari menu pause
                   TextView ctlTitle = LauncherActivity.section(act, "KONTROL GERAK");
@@ -4274,7 +4309,7 @@ jobs:
               private int welcomeSel = Theme.HAND;
               private ScrollView welcomeScroll;
               private MenuIcon updIcon, adminIcon;
-              private TextView communityWho;
+              private TextView communityWho, onlineWho;
               private long lastUpdCheck;
               private static boolean updNotified;
               private TextView tvConnect;
@@ -4551,10 +4586,10 @@ jobs:
 
                   LinearLayout news = card();
                   news.addView(section("YANG BARU DI V" + Version.NAME));
-                  feature(news, "Menu Profil", "Ikon PROFIL di pojok kanan atas menu utama. Lihat akunmu dan ganti username di sana.");
-                  feature(news, "Username di chat global", "Username yang diganti langsung terlihat oleh semua pemain di chat komunitas, termasuk pada pesan lama.");
-                  feature(news, "Layar loading", "Launcher menyiapkan diri, mengecek server, dan menyiapkan chat global sebelum dibuka.");
-                  feature(news, "Lebih ringkas", "Tombol keluar akun di chat komunitas dan bagian lisensi di Pengaturan > Tentang dihapus.");
+                  feature(news, "1VS1 ONLINE", "Lawan pemain lain lewat internet: buat room, gabung dengan kode room, atau pilih room terbuka.");
+                  feature(news, "Wajib login", "Mode online memakai akun komunitas yang sama (username atau Google). Login sekali, tetap masuk.");
+                  feature(news, "Server relay", "Pertandingan lewat server relay PPSSPP di Indonesia/Asia, tanpa port forwarding. Ping tiap server terlihat.");
+                  feature(news, "Rekor pertandingan", "Catatan menang/kalah tersimpan di akunmu dan terlihat di lobby online.");
                   Ui.tilt(news, -0.5f);
                   root.addView(news, mp(22));
 
@@ -4576,6 +4611,7 @@ jobs:
                   feature(how, "1. Pilih game", "Ketuk PILIH FILE ISO / CSO dan pilih file Tekken 6.");
                   feature(how, "2. Atur sesukamu", "Pengaturan untuk grafis & kontrol, Profil untuk username.");
                   feature(how, "3. Mainkan", "Tekan MAINKAN. Ketuk tombol pause di layar untuk membuka menu.");
+                  feature(how, "4. Online", "Ketuk 1VS1 ONLINE, login, buat/gabung room, lalu tekan SIAP bersama lawanmu.");
                   root.addView(how, mp(18));
 
                   TextView go = Ui.button(this, "MASUK KE MENU UTAMA", Ui.RED, Ui.ON_RED, 0);
@@ -4828,6 +4864,31 @@ jobs:
                   btnPlay.setOnClickListener(v -> play());
                   root.addView(btnPlay, mp(22));
 
+                  // V1.0.5: mode 1VS1 ONLINE (wajib login akun)
+                  LinearLayout on = card();
+                  on.setOrientation(LinearLayout.HORIZONTAL);
+                  on.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView vs = Ui.title(this, "VS", 22, Ui.ON_RED);
+                  vs.setGravity(Gravity.CENTER);
+                  vs.setBackground(new Sketch.Box(Ui.BLUE, Ui.INK, Ui.dp(this, 2), Ui.dp(this, 14), Ui.dp(this, 3)));
+                  on.addView(vs, new LinearLayout.LayoutParams(Ui.dp(this, 56), Ui.dp(this, 56)));
+                  LinearLayout ot = new LinearLayout(this);
+                  ot.setOrientation(LinearLayout.VERTICAL);
+                  ot.addView(Ui.title(this, "1VS1 ONLINE", 19, Ui.TEXT));
+                  onlineWho = Ui.label(this, "", 12, Ui.MUTED, false);
+                  ot.addView(onlineWho, mp(3));
+                  LinearLayout.LayoutParams otp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  otp.leftMargin = Ui.dp(this, 14);
+                  on.addView(ot, otp);
+                  on.addView(Ui.label(this, "›", 30, Ui.TEXT, true));
+                  on.setClickable(true);
+                  on.setOnClickListener(v -> {
+                      if (!Auth.signedIn()) Notif.info(this, "Login dulu", "Mode 1VS1 ONLINE butuh akun. Login atau daftar dulu ya.");
+                      open(MultiplayerActivity.class);
+                  });
+                  Ui.tilt(on, -0.4f);
+                  root.addView(on, mp(22));
+
                   // menu komunitas (chat global, wajib login)
                   LinearLayout com = card();
                   com.setOrientation(LinearLayout.HORIZONTAL);
@@ -4932,6 +4993,8 @@ jobs:
                   ((View) adminIcon.getTag()).setVisibility(admin ? View.VISIBLE : View.GONE);
                   communityWho.setText(Auth.signedIn() ? "Chat global  •  masuk sebagai " + Auth.name() + (admin ? " (admin)" : "")
                           : "Chat global semua pemain  •  login dengan username atau Google");
+                  if (onlineWho != null) onlineWho.setText(Auth.signedIn() ? "Lawan pemain lain  •  masuk sebagai " + Auth.name()
+                          : "Lawan pemain lain lewat internet  •  wajib login");
                   long now = android.os.SystemClock.elapsedRealtime();
                   if (lastUpdCheck != 0 && now - lastUpdCheck < 60000) return;
                   lastUpdCheck = now;
@@ -5096,26 +5159,47 @@ jobs:
               private void play() {
                   if (!valid || isoUri == null) return;
                   try {
-                      File base = getExternalFilesDir(null);
-                      if (base == null) base = getFilesDir();
-                      File mem = new File(base, "memstick");
-                      File sys = new File(mem, "PSP/SYSTEM");
-                      if (!sys.isDirectory() && !sys.mkdirs()) throw new IOException("Gagal membuat folder " + sys);
-
-                      writeText(new File(sys, "ppsspp.ini"), Settings.buildIni(prefs));
-                      writeText(new File(sys, "controls.ini"), Keys.controlsIni());
-
-                      Intent i = new Intent(this, PpssppActivity.class);
-                      i.setAction(Intent.ACTION_VIEW);
-                      i.setData(isoUri);
-                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                      i.putExtra(CloudPrefs.EXTRA_SNAPSHOT, CloudPrefs.get(this).snapshot());
-                      i.putExtra(PpssppActivity.ARGS_EXTRA_KEY, "--pause-menu-exit --memstick=" + mem.getAbsolutePath());
-                      Presence.handoff = true; // pindah ke game: tetap dihitung online
-                      startActivity(i);
+                      launch(this, isoUri, null, false);
                   } catch (Exception e) {
                       Notif.err(this, "Gagal memulai game", String.valueOf(e.getMessage()));
                   }
+              }
+
+              /** Intent extra: game dijalankan dalam mode 1VS1 ONLINE (menu pause tidak menjeda emulasi). */
+              static final String EXTRA_ONLINE = "com.tekken6.launcher.ONLINE";
+
+              /** Tulis ppsspp.ini + controls.ini lalu buka layar emulator. extra: setelan ini tambahan (mode online), boleh null. */
+              static void launch(Activity a, Uri iso, String[][] extra, boolean online) throws IOException {
+                  SharedPreferences prefs = Settings.prefs(a);
+                  File base = a.getExternalFilesDir(null);
+                  if (base == null) base = a.getFilesDir();
+                  File mem = new File(base, "memstick");
+                  File sys = new File(mem, "PSP/SYSTEM");
+                  if (!sys.isDirectory() && !sys.mkdirs()) throw new IOException("Gagal membuat folder " + sys);
+
+                  writeText(new File(sys, "ppsspp.ini"), Settings.buildIni(prefs, extra));
+                  writeText(new File(sys, "controls.ini"), Keys.controlsIni());
+
+                  Intent i = new Intent(a, PpssppActivity.class);
+                  i.setAction(Intent.ACTION_VIEW);
+                  i.setData(iso);
+                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  i.putExtra(CloudPrefs.EXTRA_SNAPSHOT, CloudPrefs.get(a).snapshot());
+                  i.putExtra(EXTRA_ONLINE, online);
+                  i.putExtra(PpssppActivity.ARGS_EXTRA_KEY, "--pause-menu-exit --memstick=" + mem.getAbsolutePath());
+                  Presence.handoff = true; // pindah ke game: tetap dihitung online
+                  a.startActivity(i);
+              }
+
+              /** File game Tekken 6 yang sudah dipilih di menu utama (null kalau belum ada / izin hilang). */
+              static Uri savedIso(Activity a) {
+                  String saved = Settings.prefs(a).getString("iso_uri", null);
+                  if (saved == null) return null;
+                  Uri u = Uri.parse(saved);
+                  for (UriPermission p : a.getContentResolver().getPersistedUriPermissions()) {
+                      if (p.getUri().equals(u) && p.isReadPermission()) return u;
+                  }
+                  return null;
               }
 
               private static void writeText(File f, String s) throws IOException {
@@ -8884,6 +8968,1441 @@ jobs:
           }
           T6_LOADBAR_EOF
 
+          cat > $D/Online.java <<'T6_ONLINE_EOF'
+          package com.tekken6.launcher;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.net.InetSocketAddress;
+          import java.net.Socket;
+          import java.nio.charset.Charset;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Locale;
+
+          /**
+           * Mode 1VS1 ONLINE (V1.0.5).
+           *
+           * Firebase Firestore dipakai untuk LOBBY & MATCHMAKING saja (room, kode room, status siap, rekor menang/kalah).
+           * Data pertarungannya dibawa server relay ad hoc PPSSPP (aemu_postoffice) - Firestore terlalu lambat untuk itu.
+           *
+           * Koleksi:
+           *   mp_rooms/{KODE}   host_uid, host_name, guest_uid, guest_name, server, server_name, status (open/full/playing),
+           *                     private, host_ready, guest_ready, match, host_seen, guest_seen, created
+           *   mp_players/{uid}  name, wins, losses, seen
+           *
+           * Semua method jaringan di sini BLOCKING: panggil dari thread latar belakang.
+           */
+          final class Online {
+              private Online() {}
+
+              static final String ROOMS = "mp_rooms", PLAYERS = "mp_players";
+              static final String KEY_SERVER = "mp_server", KEY_CUSTOM = "mp_custom_server";
+              static final int PORT = 27312;
+              /** Port offset tetap untuk semua pemain launcher ini (harus sama di kedua HP). */
+              static final int PORT_OFFSET = 10000;
+              /** Batas waktu pemain dianggap keluar kalau tidak ada tanda aktif (ms). */
+              static final long STALE_MS = 45000, STALE_PLAYING_MS = 15 * 60000;
+              private static final String CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+              private static final Charset UTF8 = Charset.forName("UTF-8");
+              private static final SecureRandom RND = new SecureRandom();
+
+              // ------------------------------------------------------------------ server relay
+
+              static final class Server {
+                  final String name, host, where;
+
+                  Server(String name, String host, String where) {
+                      this.name = name;
+                      this.host = host;
+                      this.where = where;
+                  }
+              }
+
+              /** Server relay publik (aemu_postoffice) terdekat dari Indonesia, dari daftar resmi PPSSPP. */
+              static final Server[] SERVERS = {
+                      new Server("Andexplaystream", "psp.andexplaystream.online", "Jakarta, Indonesia"),
+                      new Server("PGOWESZ GAMING", "psp.pgowesz.my.id", "Indonesia"),
+                      new Server("Saya Akan Lawan! (beta)", "sayaakanlawan.my.id", "Indonesia"),
+                      new Server("ArenaAnywhere Asia", "relay-asia.arenaanywhere.site", "Singapura"),
+                      new Server("Lason Club Manila", "38.54.80.95", "Manila, Filipina"),
+              };
+
+              /** Host server yang dipilih pengguna (bawaan: server pertama). */
+              static String selectedHost(SharedPreferences p) {
+                  String h = cleanHost(p.getString(KEY_SERVER, null));
+                  return h.isEmpty() ? SERVERS[0].host : h;
+              }
+
+              static String nameOfHost(SharedPreferences p, String host) {
+                  for (Server s : SERVERS) if (s.host.equalsIgnoreCase(host)) return s.name;
+                  return "Server sendiri";
+              }
+
+              /** Hanya huruf, angka, titik, minus, titik dua (port) - nilainya ditulis ke ppsspp.ini. */
+              static String cleanHost(String h) {
+                  if (h == null) return "";
+                  h = h.trim().toLowerCase(Locale.US);
+                  if (h.startsWith("http://")) h = h.substring(7);
+                  if (h.startsWith("https://")) h = h.substring(8);
+                  while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+                  if (h.length() > 80 || !h.matches("[a-z0-9.:-]+")) return "";
+                  return h;
+              }
+
+              /** Lama koneksi TCP ke server relay (ms), -1 kalau tidak terjangkau. */
+              static int ping(String host) {
+                  String h = host;
+                  int port = PORT;
+                  int c = h.lastIndexOf(':');
+                  if (c > 0 && h.indexOf(':') == c) {
+                      try {
+                          port = Integer.parseInt(h.substring(c + 1));
+                          h = h.substring(0, c);
+                      } catch (NumberFormatException ignored) {
+                          // biarkan
+                      }
+                  }
+                  long best = -1;
+                  for (int i = 0; i < 2; i++) {
+                      long t0 = System.nanoTime();
+                      try (Socket s = new Socket()) {
+                          s.connect(new InetSocketAddress(h, port), 3000);
+                          long ms = (System.nanoTime() - t0) / 1000000L;
+                          if (best < 0 || ms < best) best = ms;
+                      } catch (Exception e) {
+                          break;
+                      }
+                  }
+                  return (int) best;
+              }
+
+              // ------------------------------------------------------------------ ppsspp.ini
+
+              /** Nama pemain PSP (muncul di BATTLE LOBBY Tekken 6): hanya ASCII. */
+              static String pspNick(String name) {
+                  StringBuilder sb = new StringBuilder();
+                  for (char ch : (name == null ? "" : name).toCharArray()) {
+                      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' ' || ch == '_' || ch == '-' || ch == '.') sb.append(ch);
+                      if (sb.length() >= 20) break;
+                  }
+                  String s = sb.toString().trim();
+                  return s.length() < 2 ? "Player" : s;
+              }
+
+              /** MAC address virtual yang tetap per akun (supaya tidak bentrok antar pemain). */
+              static String macFor(String uid) {
+                  try {
+                      byte[] d = MessageDigest.getInstance("SHA-256").digest(("t6mac|" + uid).getBytes(UTF8));
+                      d[0] = (byte) ((d[0] & 0xFC) | 0x02); // unicast, locally administered
+                      StringBuilder sb = new StringBuilder();
+                      for (int i = 0; i < 6; i++) {
+                          if (i > 0) sb.append(':');
+                          sb.append(String.format(Locale.US, "%02x", d[i] & 0xFF));
+                      }
+                      return sb.toString();
+                  } catch (Exception e) {
+                      return "02:00:00:00:00:01";
+                  }
+              }
+
+              /** Setelan jaringan PPSSPP untuk mode online lewat relay (ditambahkan ke ppsspp.ini). */
+              static String[][] iniFor(String host, String nick, String uid) {
+                  return new String[][]{
+                          {"Network", "EnableWlan", "True"},
+                          {"Network", "EnableAdhocServer", "False"},
+                          {"Network", "proAdhocServer", host},
+                          {"Network", "AdhocServerRelayMode", "1"},   // 1 = selalu pakai relay (tanpa port forwarding)
+                          {"Network", "AdhocUseUdp", "False"},
+                          {"Network", "PortOffset", String.valueOf(PORT_OFFSET)},
+                          {"Network", "EnableUPnP", "False"},
+                          {"Network", "ForcedFirstConnect", "False"},
+                          {"Network", "MinTimeout", "0"},
+                          {"Network", "EnableNetworkChat", "False"},
+                          {"SystemParam", "NickName", pspNick(nick)},
+                          {"SystemParam", "MacAddress", macFor(uid)},
+                  };
+              }
+
+              // ------------------------------------------------------------------ waktu server
+
+              private static volatile long offset; // jam server - jam HP (ms)
+
+              static long serverNow() {
+                  return System.currentTimeMillis() + offset;
+              }
+
+              private static void syncClock(String ts) {
+                  long t = Cloud.parseTs(ts);
+                  if (t > 0) offset = t - System.currentTimeMillis();
+              }
+
+              // ------------------------------------------------------------------ hasil
+
+              static final class Result {
+                  final boolean ok;
+                  final String error;
+                  final Object value;
+
+                  Result(boolean ok, String error, Object value) {
+                      this.ok = ok;
+                      this.error = error;
+                      this.value = value;
+                  }
+
+                  static Result fail(String e) {
+                      return new Result(false, e, null);
+                  }
+              }
+
+              static final class Room {
+                  String id, hostUid, hostName, guestUid, guestName, server, serverName, status, updateTime;
+                  boolean priv, hostReady, guestReady;
+                  long match, hostSeen, guestSeen;
+
+                  boolean hasGuest() {
+                      return guestUid != null && !guestUid.isEmpty();
+                  }
+
+                  boolean isHost(String uid) {
+                      return uid != null && uid.equals(hostUid);
+                  }
+
+                  boolean isGuest(String uid) {
+                      return uid != null && uid.equals(guestUid);
+                  }
+              }
+
+              static final class Stats {
+                  long wins, losses;
+              }
+
+              // ------------------------------------------------------------------ room
+
+              private static String docName(String coll, String id) {
+                  return Cloud.ROOT + "/" + coll + "/" + id;
+              }
+
+              static String newCode() {
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < 6; i++) sb.append(CODE_CHARS.charAt(RND.nextInt(CODE_CHARS.length())));
+                  return sb.toString();
+              }
+
+              static String cleanCode(String c) {
+                  if (c == null) return "";
+                  c = c.trim().toUpperCase(Locale.US).replace(" ", "").replace("-", "");
+                  return c.matches("[A-Z0-9]{6}") ? c : "";
+              }
+
+              private static JSONObject fields(Object... kv) throws org.json.JSONException {
+                  JSONObject f = new JSONObject();
+                  for (int i = 0; i < kv.length; i += 2) f.put((String) kv[i], Cloud.encode(kv[i + 1]));
+                  return f;
+              }
+
+              private static JSONArray names(Object... kv) {
+                  JSONArray a = new JSONArray();
+                  for (int i = 0; i < kv.length; i += 2) a.put(kv[i]);
+                  return a;
+              }
+
+              private static JSONArray serverTime(String... keys) throws org.json.JSONException {
+                  JSONArray a = new JSONArray();
+                  for (String k : keys) a.put(new JSONObject().put("fieldPath", k).put("setToServerValue", "REQUEST_TIME"));
+                  return a;
+              }
+
+              /** Kirim satu write (update / delete). precondition: null, "exists", "missing", atau updateTime. */
+              private static Result commit(String token, JSONObject write) {
+                  try {
+                      Cloud.Res r = Cloud.post(":commit", new JSONObject().put("writes", new JSONArray().put(write)).toString(), token);
+                      if (r.ok()) {
+                          try {
+                              syncClock(new JSONObject(r.body).optString("commitTime", null));
+                          } catch (Exception ignored) {
+                              // abaikan
+                          }
+                          return new Result(true, null, null);
+                      }
+                      if (r.code == 400 && r.body != null && r.body.contains("FAILED_PRECONDITION")) return new Result(false, "precondition", null);
+                      if (r.code == 409) return new Result(false, "precondition", null); // ALREADY_EXISTS
+                      if (r.code == 404) return new Result(false, "notfound", null);
+                      return Result.fail(Cloud.explain(r));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              private static JSONObject update(String coll, String id, JSONObject fields, JSONArray mask, JSONArray transforms, JSONObject precondition)
+                      throws org.json.JSONException {
+                  JSONObject w = new JSONObject()
+                          .put("update", new JSONObject().put("name", docName(coll, id)).put("fields", fields))
+                          .put("updateMask", new JSONObject().put("fieldPaths", mask));
+                  if (transforms != null && transforms.length() > 0) w.put("updateTransforms", transforms);
+                  if (precondition != null) w.put("currentDocument", precondition);
+                  return w;
+              }
+
+              private static JSONObject exists(boolean e) throws org.json.JSONException {
+                  return new JSONObject().put("exists", e);
+              }
+
+              /** Buat room baru (kode acak 6 huruf). value = kode room. */
+              static Result createRoom(String token, String uid, String name, String host, String serverName, boolean priv) {
+                  if (token == null) return Result.fail("Sesi login berakhir. Silakan login ulang.");
+                  try {
+                      for (int attempt = 0; attempt < 5; attempt++) {
+                          String code = newCode();
+                          Object[] kv = {"host_uid", uid, "host_name", name, "guest_uid", "", "guest_name", "",
+                                  "server", host, "server_name", serverName, "status", "open", "private", priv,
+                                  "host_ready", false, "guest_ready", false, "match", 0L};
+                          Result r = commit(token, update(ROOMS, code, fields(kv), names(kv), serverTime("host_seen", "guest_seen", "created"), exists(false)));
+                          if (r.ok) return new Result(true, null, code);
+                          if (!"precondition".equals(r.error)) return r;
+                      }
+                      return Result.fail("Gagal membuat kode room. Coba lagi.");
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** Ambil room. value = Room, atau null kalau room sudah tidak ada. */
+              static Result getRoom(String token, String code) {
+                  if (token == null) return Result.fail("Sesi login berakhir. Silakan login ulang.");
+                  Cloud.Res r = Cloud.get(ROOMS + "/" + code, token);
+                  if (r.code == 404) return new Result(true, null, null);
+                  if (!r.ok()) return Result.fail(Cloud.explain(r));
+                  try {
+                      return new Result(true, null, parseRoom(new JSONObject(r.body)));
+                  } catch (Exception e) {
+                      return Result.fail("Data room tidak bisa dibaca.");
+                  }
+              }
+
+              private static Room parseRoom(JSONObject doc) {
+                  JSONObject f = doc.optJSONObject("fields");
+                  if (f == null) f = new JSONObject();
+                  Room m = new Room();
+                  String n = doc.optString("name", "");
+                  m.id = n.substring(n.lastIndexOf('/') + 1);
+                  m.updateTime = doc.optString("updateTime", null);
+                  m.hostUid = str(f, "host_uid");
+                  m.hostName = str(f, "host_name");
+                  m.guestUid = str(f, "guest_uid");
+                  m.guestName = str(f, "guest_name");
+                  m.server = cleanHost(str(f, "server"));
+                  m.serverName = str(f, "server_name");
+                  m.status = str(f, "status");
+                  m.priv = bool(f, "private");
+                  m.hostReady = bool(f, "host_ready");
+                  m.guestReady = bool(f, "guest_ready");
+                  Object mt = Cloud.decode(f.optJSONObject("match"));
+                  m.match = mt instanceof Number ? ((Number) mt).longValue() : 0;
+                  m.hostSeen = Cloud.parseTs(str(f, "host_seen"));
+                  m.guestSeen = Cloud.parseTs(str(f, "guest_seen"));
+                  return m;
+              }
+
+              private static String str(JSONObject f, String k) {
+                  Object v = Cloud.decode(f.optJSONObject(k));
+                  return v == null ? "" : String.valueOf(v);
+              }
+
+              private static boolean bool(JSONObject f, String k) {
+                  Object v = Cloud.decode(f.optJSONObject(k));
+                  return v instanceof Boolean && (Boolean) v;
+              }
+
+              /** Room publik yang masih menunggu lawan (host aktif dalam 45 detik terakhir). value = List<Room>. */
+              static Result listOpen(String token, String myUid) {
+                  if (token == null) return Result.fail("Sesi login berakhir. Silakan login ulang.");
+                  try {
+                      JSONObject q = new JSONObject()
+                              .put("from", new JSONArray().put(new JSONObject().put("collectionId", ROOMS)))
+                              .put("where", new JSONObject().put("fieldFilter", new JSONObject()
+                                      .put("field", new JSONObject().put("fieldPath", "status"))
+                                      .put("op", "EQUAL")
+                                      .put("value", Cloud.encode("open"))))
+                              .put("limit", 50);
+                      Cloud.Res r = Cloud.post(":runQuery", new JSONObject().put("structuredQuery", q).toString(), token);
+                      if (!r.ok()) return Result.fail(Cloud.explain(r));
+                      JSONArray arr = new JSONArray(r.body);
+                      List<Room> out = new ArrayList<>();
+                      long now = 0;
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.optJSONObject(i);
+                          if (o == null) continue;
+                          String rt = o.optString("readTime", null);
+                          if (rt != null && now == 0) {
+                              now = Cloud.parseTs(rt);
+                              syncClock(rt);
+                          }
+                          JSONObject d = o.optJSONObject("document");
+                          if (d == null) continue;
+                          Room m = parseRoom(d);
+                          if (m.priv || m.hasGuest() || m.isHost(myUid) || m.server.isEmpty()) continue;
+                          out.add(m);
+                      }
+                      final long fnow = now == 0 ? serverNow() : now;
+                      Iterator<Room> it = out.iterator();
+                      while (it.hasNext()) if (fnow - it.next().hostSeen > STALE_MS) it.remove();
+                      Collections.sort(out, (a, b) -> Long.compare(b.hostSeen, a.hostSeen));
+                      return new Result(true, null, out);
+                  } catch (Exception e) {
+                      return Result.fail("Daftar room tidak bisa dibaca.");
+                  }
+              }
+
+              /** Gabung ke room (aman dari rebutan: memakai precondition updateTime). value = Room terbaru. */
+              static Result join(String token, String uid, String name, String code) {
+                  for (int attempt = 0; attempt < 4; attempt++) {
+                      Result g = getRoom(token, code);
+                      if (!g.ok) return g;
+                      Room m = (Room) g.value;
+                      if (m == null) return Result.fail("Room " + code + " tidak ditemukan atau sudah ditutup.");
+                      if (m.isHost(uid)) return Result.fail("Ini room milikmu sendiri.");
+                      if (m.isGuest(uid)) return new Result(true, null, m);
+                      if (m.hasGuest()) return Result.fail("Room " + code + " sudah penuh.");
+                      if (serverNow() - m.hostSeen > STALE_MS) return Result.fail("Pemilik room " + code + " sudah tidak aktif.");
+                      try {
+                          Object[] kv = {"guest_uid", uid, "guest_name", name, "guest_ready", false, "status", "full"};
+                          Result r = commit(token, update(ROOMS, code, fields(kv), names(kv), serverTime("guest_seen"),
+                                  new JSONObject().put("updateTime", m.updateTime)));
+                          if (r.ok) {
+                              m.guestUid = uid;
+                              m.guestName = name;
+                              m.status = "full";
+                              return new Result(true, null, m);
+                          }
+                          if (!"precondition".equals(r.error)) return r;
+                      } catch (Exception e) {
+                          return Result.fail(String.valueOf(e.getMessage()));
+                      }
+                  }
+                  return Result.fail("Room sedang sibuk. Coba gabung lagi.");
+              }
+
+              /** Tanda masih aktif + (opsional) status siap. */
+              static Result heartbeat(String token, String code, boolean host, Boolean ready) {
+                  try {
+                      Object[] kv = ready == null ? new Object[0] : new Object[]{host ? "host_ready" : "guest_ready", ready};
+                      return commit(token, update(ROOMS, code, fields(kv), names(kv), serverTime(host ? "host_seen" : "guest_seen"), exists(true)));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** Host: kedua pemain siap -> mulai pertandingan (match + 1, status siap di-reset). */
+              static Result startMatch(String token, Room m) {
+                  try {
+                      Object[] kv = {"host_ready", false, "guest_ready", false, "match", m.match + 1, "status", "playing"};
+                      return commit(token, update(ROOMS, m.id, fields(kv), names(kv), serverTime("host_seen"),
+                              new JSONObject().put("updateTime", m.updateTime)));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** Kembali dari game: status room kembali "full" (siap untuk ronde berikutnya). */
+              static Result backFromGame(String token, Room m, boolean host) {
+                  try {
+                      Object[] kv = {"status", m.hasGuest() ? "full" : "open", host ? "host_ready" : "guest_ready", false};
+                      return commit(token, update(ROOMS, m.id, fields(kv), names(kv), serverTime(host ? "host_seen" : "guest_seen"), exists(true)));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** Host mengeluarkan tamu yang sudah tidak aktif / tamu keluar sendiri. */
+              static Result clearGuest(String token, String code) {
+                  try {
+                      Object[] kv = {"guest_uid", "", "guest_name", "", "guest_ready", false, "host_ready", false, "status", "open"};
+                      return commit(token, update(ROOMS, code, fields(kv), names(kv), null, exists(true)));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** Host menutup room. */
+              static Result deleteRoom(String token, String code) {
+                  try {
+                      return commit(token, new JSONObject().put("delete", docName(ROOMS, code)));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              // ------------------------------------------------------------------ pemain
+
+              static Result getStats(String token, String uid) {
+                  Cloud.Res r = Cloud.get(PLAYERS + "/" + uid, token);
+                  Stats s = new Stats();
+                  if (r.code == 404) return new Result(true, null, s);
+                  if (!r.ok()) return Result.fail(Cloud.explain(r));
+                  try {
+                      JSONObject f = new JSONObject(r.body).optJSONObject("fields");
+                      if (f != null) {
+                          Object w = Cloud.decode(f.optJSONObject("wins")), l = Cloud.decode(f.optJSONObject("losses"));
+                          s.wins = w instanceof Number ? ((Number) w).longValue() : 0;
+                          s.losses = l instanceof Number ? ((Number) l).longValue() : 0;
+                      }
+                      return new Result(true, null, s);
+                  } catch (Exception e) {
+                      return Result.fail("Data pemain tidak bisa dibaca.");
+                  }
+              }
+
+              /** Simpan nama pemain (dan tambah menang/kalah kalau win != null). */
+              static Result savePlayer(String token, String uid, String name, Boolean win) {
+                  try {
+                      Object[] kv = {"name", name};
+                      JSONArray tr = serverTime("seen");
+                      if (win != null) tr.put(new JSONObject().put("fieldPath", win ? "wins" : "losses").put("increment", Cloud.encode(1L)));
+                      return commit(token, update(PLAYERS, uid, fields(kv), names(kv), tr, null));
+                  } catch (Exception e) {
+                      return Result.fail(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              static String iso(Context c) {
+                  return Settings.prefs(c).getString("iso_uri", null);
+              }
+          }
+          T6_ONLINE_EOF
+
+          cat > $D/MultiplayerActivity.java <<'T6_MULTIPLAYERACTIVITY_EOF'
+          package com.tekken6.launcher;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.InputFilter;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          /**
+           * Layar 1VS1 ONLINE (V1.0.5): lobby (pilih server relay, buat / gabung room) dan ruang room
+           * (dua pemain, tombol SIAP, hitung mundur, lalu game dibuka dengan setelan relay otomatis).
+           * Wajib login (Firebase Authentication).
+           */
+          public class MultiplayerActivity extends Activity {
+              private static final long LOBBY_POLL_MS = 4000, ROOM_POLL_MS = 2000, BEAT_MS = 8000;
+
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private final ExecutorService net = Executors.newSingleThreadExecutor(r -> {
+                  Thread t = new Thread(r, "t6-online");
+                  t.setDaemon(true);
+                  return t;
+              });
+
+              private boolean started;
+              private SharedPreferences prefs;
+              private String uid, name;
+              private boolean resumed;
+              private int gen; // naik setiap pindah layar: callback lama diabaikan
+
+              // lobby
+              private TextView tvStats, tvIso, tvRoomsInfo;
+              private LinearLayout serverBox, roomsBox;
+              private EditText etCode;
+              private final HashMap<String, Integer> pings = new HashMap<>();
+              private boolean lobbyBusy;
+
+              // room
+              private String code;
+              private boolean amHost;
+              private Online.Room room;
+              private long launchedMatch = -1, lastBeat;
+              private boolean roomBusy, startPending, inGame, leaving, countingDown;
+              private TextView tvCode, tvP1, tvP2, tvP1s, tvP2s, tvServer, tvStatus, btnReady;
+              private LinearLayout resultCard;
+
+              // ------------------------------------------------------------------ siklus hidup
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (!Screen.ready(this)) return;
+                  prefs = Settings.prefs(this);
+                  if (!Auth.signedIn()) {
+                      // wajib login sebelum masuk mode multiplayer
+                      if (b == null) {
+                          startActivityForResult(new Intent(this, LoginActivity.class), RC_LOGIN);
+                          Screen.fade(this);
+                      }
+                  } else start();
+              }
+
+              private static final int RC_LOGIN = 51;
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req != RC_LOGIN) return;
+                  if (!Auth.signedIn()) finish(); // login dibatalkan
+                  else if (!started) start();
+              }
+
+              private void start() {
+                  started = true;
+                  uid = Auth.uid();
+                  name = Auth.name();
+                  showLobby();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  resumed = true;
+                  if (isFinishing()) return;
+                  if (!started) {
+                      if (Auth.signedIn()) start();
+                      return;
+                  }
+                  if (!Auth.signedIn()) {
+                      sessionLost();
+                      return;
+                  }
+                  String n = Auth.name();
+                  if (n != null && !n.equals(name)) {
+                      name = n;
+                      if (code == null && !inGame) {
+                          showLobby(); // username diganti dari menu Profil
+                          savePlayer(null);
+                      }
+                  }
+                  if (inGame) {
+                      // kembali dari pertandingan
+                      inGame = false;
+                      final Online.Room m = room;
+                      final boolean host = amHost;
+                      if (m != null) net.execute(() -> {
+                          String tk = Auth.token();
+                          if (tk != null) Online.backFromGame(tk, m, host);
+                      });
+                      showResultAsk();
+                  }
+                  if (code == null) {
+                      ui.removeCallbacks(lobbyTick);
+                      ui.post(lobbyTick);
+                  } else {
+                      ui.removeCallbacks(roomTick);
+                      ui.post(roomTick);
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  resumed = false;
+                  ui.removeCallbacks(lobbyTick);
+                  // di dalam room polling tetap jalan (juga saat game terbuka) supaya lawan tahu kita masih ada
+              }
+
+              @Override
+              protected void onDestroy() {
+                  super.onDestroy();
+                  ui.removeCallbacksAndMessages(null);
+                  if (code != null && !leaving) leaveRoomAsync(code, amHost);
+                  net.shutdown();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (code != null) confirmLeave();
+                  else finish();
+              }
+
+              @Override
+              public void finish() {
+                  super.finish();
+                  overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+              }
+
+              private void sessionLost() {
+                  Notif.warn(this, "Sesi login berakhir", "Silakan login ulang untuk bermain online.");
+                  if (code != null) leaveRoomAsync(code, amHost);
+                  code = null;
+                  finish();
+              }
+
+              /** Jalankan job di thread jaringan dengan token login; hasil ke main thread (diabaikan kalau layar sudah pindah). */
+              private interface Job {
+                  Online.Result run(String token);
+              }
+
+              private interface Done {
+                  void done(Online.Result r);
+              }
+
+              private void bg(final Job job, final Done done) {
+                  final int g = gen;
+                  try {
+                      net.execute(() -> {
+                          String tk = Auth.token();
+                          final Online.Result r;
+                          if (tk == null) {
+                              r = Auth.signedIn() ? Online.Result.fail("Tidak ada koneksi ke server login.") : Online.Result.fail("__session__");
+                          } else {
+                              r = job.run(tk);
+                          }
+                          ui.post(() -> {
+                              if (isFinishing() || isDestroyed()) return;
+                              if ("__session__".equals(r.error)) {
+                                  sessionLost();
+                                  return;
+                              }
+                              if (g == gen && done != null) done.done(r);
+                          });
+                      });
+                  } catch (Exception ignored) {
+                      // executor sudah dimatikan
+                  }
+              }
+
+              // ------------------------------------------------------------------ LOBBY
+
+              private ScrollView page(LinearLayout root) {
+                  final int p = Ui.dp(this, 20);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackground(Ui.page());
+                  scroll.setFillViewport(true);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(p + (Ui.hand() ? Ui.dp(this, 10) : 0), p, p, p + Ui.dp(this, 30));
+                  scroll.addView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  scroll.setOnApplyWindowInsetsListener((v, ins) -> {
+                      v.setPadding(ins.getSystemWindowInsetLeft(), ins.getSystemWindowInsetTop(),
+                              ins.getSystemWindowInsetRight(), ins.getSystemWindowInsetBottom());
+                      return ins;
+                  });
+                  return scroll;
+              }
+
+              private LinearLayout header(String text, View.OnClickListener onBack) {
+                  LinearLayout head = new LinearLayout(this);
+                  head.setGravity(Gravity.CENTER_VERTICAL);
+                  Ui.BackView back = new Ui.BackView(this);
+                  back.setClickable(true);
+                  back.setContentDescription("Kembali");
+                  back.setOnClickListener(onBack);
+                  head.addView(back, new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46)));
+                  TextView title = Ui.title(this, text, 26, Ui.RED);
+                  Ui.tilt(title, -2f);
+                  Ui.auroraText(title);
+                  LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  tp.leftMargin = Ui.dp(this, 14);
+                  head.addView(title, tp);
+                  return head;
+              }
+
+              private void showLobby() {
+                  gen++;
+                  code = null;
+                  room = null;
+                  resultCard = null;
+                  LinearLayout root = new LinearLayout(this);
+                  ScrollView scroll = page(root);
+                  root.addView(header("1VS1 ONLINE", v -> finish()));
+
+                  // akun
+                  LinearLayout me = Screen.card(this);
+                  me.addView(LauncherActivity.section(this, "PEMAIN"));
+                  TextView tvName = Ui.title(this, name, 22, Ui.TEXT);
+                  me.addView(tvName, Screen.mp(this, 8));
+                  me.addView(Ui.label(this, Auth.P_GOOGLE.equals(Auth.provider()) ? "Akun Google" : "Akun username", 13, Ui.MUTED, false), Screen.mp(this, 2));
+                  tvStats = Ui.label(this, "Rekor: memuat...", 14, Ui.TEXT, true);
+                  me.addView(tvStats, Screen.mp(this, 8));
+                  TextView edit = Ui.label(this, "Ganti username", 13, Ui.BLUE, true);
+                  edit.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2));
+                  edit.setOnClickListener(v -> ProfileActivity.open(this));
+                  me.addView(edit, Screen.mp(this, 2));
+                  Ui.tilt(me, -0.4f);
+                  root.addView(me, Screen.mp(this, 20));
+
+                  // game
+                  tvIso = Ui.label(this, "", 13, Ui.MUTED, false);
+                  root.addView(tvIso, Screen.mp(this, 10));
+                  refreshIso();
+
+                  // server relay
+                  LinearLayout sv = Screen.card(this);
+                  sv.addView(LauncherActivity.section(this, "SERVER RELAY"));
+                  sv.addView(Ui.label(this, "Pertandingan lewat server relay PPSSPP (tanpa port forwarding). "
+                          + "Pilih yang ping-nya paling kecil. Room memakai server pilihan pemilik room.", 12, Ui.MUTED, false), Screen.mp(this, 6));
+                  serverBox = new LinearLayout(this);
+                  serverBox.setOrientation(LinearLayout.VERTICAL);
+                  sv.addView(serverBox, Screen.mp(this, 6));
+                  TextView rp = Ui.label(this, "Cek ping lagi", 13, Ui.BLUE, true);
+                  rp.setPadding(0, Ui.dp(this, 8), 0, 0);
+                  rp.setOnClickListener(v -> pingAll());
+                  sv.addView(rp, Screen.mp(this, 4));
+                  root.addView(sv, Screen.mp(this, 14));
+                  renderServers();
+                  pingAll();
+
+                  // buat / gabung
+                  LinearLayout act = Screen.card(this);
+                  act.addView(LauncherActivity.section(this, "BUAT ATAU GABUNG"));
+                  TextView create = Ui.button(this, "BUAT ROOM", Ui.RED, Ui.ON_RED, 0);
+                  create.setTypeface(Ui.marker(this));
+                  create.setTextSize(17);
+                  create.setMinHeight(Ui.dp(this, 54));
+                  create.setOnClickListener(v -> create(false));
+                  act.addView(create, Screen.mp(this, 12));
+                  TextView createP = Ui.button(this, "BUAT ROOM PRIVAT (KODE SAJA)", Ui.SOFT, Ui.TEXT, 0);
+                  createP.setOnClickListener(v -> create(true));
+                  act.addView(createP, Screen.mp(this, 8));
+
+                  LinearLayout jr = new LinearLayout(this);
+                  jr.setGravity(Gravity.CENTER_VERTICAL);
+                  etCode = Screen.field(this, "Kode room", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, false);
+                  etCode.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6), new InputFilter.AllCaps()});
+                  etCode.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                  etCode.setOnEditorActionListener((v, id, ev) -> {
+                      joinCode();
+                      return true;
+                  });
+                  jr.addView(etCode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  TextView join = Ui.button(this, "GABUNG", Ui.BLUE, Ui.ON_RED, 0);
+                  join.setOnClickListener(v -> joinCode());
+                  LinearLayout.LayoutParams jp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  jp.leftMargin = Ui.dp(this, 10);
+                  jr.addView(join, jp);
+                  act.addView(jr, Screen.mp(this, 14));
+                  Ui.tilt(act, 0.3f);
+                  root.addView(act, Screen.mp(this, 14));
+
+                  // daftar room terbuka
+                  LinearLayout rl = Screen.card(this);
+                  rl.addView(LauncherActivity.section(this, "ROOM TERBUKA"));
+                  tvRoomsInfo = Ui.label(this, "Memuat daftar room...", 13, Ui.MUTED, false);
+                  rl.addView(tvRoomsInfo, Screen.mp(this, 8));
+                  roomsBox = new LinearLayout(this);
+                  roomsBox.setOrientation(LinearLayout.VERTICAL);
+                  rl.addView(roomsBox, Screen.mp(this, 4));
+                  root.addView(rl, Screen.mp(this, 14));
+
+                  LinearLayout how = Screen.card(this);
+                  how.addView(LauncherActivity.section(this, "CARA BERTANDING"));
+                  how.addView(Ui.label(this, "1. Buat room (atau gabung ke room temanmu dengan kode).\n"
+                          + "2. Setelah lawan masuk, kalian berdua menekan SIAP.\n"
+                          + "3. Game terbuka otomatis dengan setelan online. Pilih NETWORK > BATTLE LOBBY di Tekken 6.\n"
+                          + "4. Pilih nama lawanmu di daftar, lawan menerima tantangan, lalu atur ronde & pilih karakter.\n"
+                          + "5. Selesai bertanding, keluar dari game lewat menu, lalu catat hasilnya.", 13, Ui.TEXT, false), Screen.mp(this, 8));
+                  Ui.tilt(how, -0.3f);
+                  root.addView(how, Screen.mp(this, 14));
+
+                  setContentView(scroll);
+                  loadStats();
+                  savePlayer(null);
+                  ui.removeCallbacks(lobbyTick);
+                  if (resumed) ui.post(lobbyTick);
+              }
+
+              private void refreshIso() {
+                  if (tvIso == null) return;
+                  boolean ok = LauncherActivity.savedIso(this) != null;
+                  tvIso.setText(ok ? "Game Tekken 6 siap dipakai untuk bertanding online."
+                          : "Belum ada file game. Pilih file ISO/CSO Tekken 6 di menu utama dulu sebelum bertanding.");
+                  tvIso.setTextColor(ok ? Ui.OK : Ui.RED);
+              }
+
+              private boolean needIso() {
+                  if (LauncherActivity.savedIso(this) != null) return false;
+                  Notif.err(this, "File game belum dipilih", "Kembali ke menu utama dan pilih file ISO/CSO Tekken 6 dulu.");
+                  return true;
+              }
+
+              private void loadStats() {
+                  bg(tk -> Online.getStats(tk, uid), r -> {
+                      if (tvStats == null) return;
+                      if (!r.ok) {
+                          tvStats.setText("Rekor tidak bisa dimuat");
+                          return;
+                      }
+                      Online.Stats s = (Online.Stats) r.value;
+                      tvStats.setText("Rekor: " + s.wins + " menang  •  " + s.losses + " kalah");
+                  });
+              }
+
+              private void savePlayer(final Boolean win) {
+                  final String n = name;
+                  bg(tk -> Online.savePlayer(tk, uid, n, win), r -> {
+                      if (win != null) {
+                          if (r.ok) Notif.ok(this, "Hasil dicatat", win ? "Kemenangan ditambahkan ke rekormu." : "Kekalahan ditambahkan ke rekormu.");
+                          else Notif.err(this, "Hasil gagal dicatat", r.error);
+                          loadStats();
+                      }
+                  });
+              }
+
+              // ---------------------------------------------------------------- server relay
+
+              private String customHost() {
+                  return Online.cleanHost(prefs.getString(Online.KEY_CUSTOM, null));
+              }
+
+              private void renderServers() {
+                  if (serverBox == null) return;
+                  serverBox.removeAllViews();
+                  String sel = Online.selectedHost(prefs);
+                  for (Online.Server s : Online.SERVERS) serverBox.addView(serverRow(s.name, s.where, s.host, sel.equals(s.host)), Screen.mp(this, 6));
+                  String c = customHost();
+                  View cr = serverRow("Server sendiri", c.isEmpty() ? "Ketuk untuk memasukkan alamat server" : c, c, !c.isEmpty() && sel.equals(c));
+                  cr.setOnClickListener(v -> editCustom());
+                  serverBox.addView(cr, Screen.mp(this, 6));
+              }
+
+              private View serverRow(String title, String sub, final String host, boolean selected) {
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  int pd = Ui.dp(this, 12);
+                  row.setPadding(pd, Ui.dp(this, 10), pd, Ui.dp(this, 10));
+                  row.setBackground(Ui.round(selected ? (Ui.hand() ? 0xCCFFD84D : Ui.YELLOW) : (Ui.hand() ? 0x66FFFFFF : Ui.SUNK),
+                          Ui.dp(this, 10), Ui.dp(this, selected ? 2 : 1), selected ? Ui.INK : Ui.FAINT));
+                  LinearLayout tx = new LinearLayout(this);
+                  tx.setOrientation(LinearLayout.VERTICAL);
+                  tx.addView(Ui.label(this, (selected ? "✓  " : "") + title, 15, selected ? Ui.ON_HL : Ui.TEXT, true));
+                  tx.addView(Ui.label(this, sub, 12, selected ? Ui.ON_HL : Ui.MUTED, false));
+                  row.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  Integer pg = host.isEmpty() ? null : pings.get(host);
+                  String pt = host.isEmpty() ? "" : pg == null ? "..." : pg < 0 ? "offline" : pg + " ms";
+                  int pc = pg == null ? Ui.MUTED : pg < 0 ? Ui.RED : pg < 80 ? Ui.OK : pg < 160 ? Ui.WARN : Ui.RED;
+                  TextView pv = Ui.label(this, pt, 13, selected ? Ui.ON_HL : pc, true);
+                  row.addView(pv);
+                  row.setClickable(true);
+                  if (!host.isEmpty()) row.setOnClickListener(v -> {
+                      prefs.edit().putString(Online.KEY_SERVER, host).apply();
+                      renderServers();
+                  });
+                  return row;
+              }
+
+              private void editCustom() {
+                  final EditText e = Screen.field(this, "contoh: psp.servermu.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
+                  e.setText(customHost());
+                  int p = Ui.dp(this, 20);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setPadding(p, Ui.dp(this, 8), p, 0);
+                  box.addView(e, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  @SuppressWarnings("deprecation")
+                  int th = Theme.cur.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT;
+                  new AlertDialog.Builder(this, th)
+                          .setTitle("Server relay sendiri")
+                          .setMessage("Alamat server aemu_postoffice (port 27312 & 27313). Kedua pemain otomatis memakai server pemilik room.")
+                          .setView(box)
+                          .setPositiveButton("Pakai", (d, w) -> {
+                              String h = Online.cleanHost(e.getText().toString());
+                              if (h.isEmpty()) {
+                                  Notif.warn(this, "Alamat tidak valid", "Gunakan nama domain atau IP, contoh psp.servermu.com");
+                                  return;
+                              }
+                              prefs.edit().putString(Online.KEY_CUSTOM, h).putString(Online.KEY_SERVER, h).apply();
+                              pings.remove(h);
+                              renderServers();
+                              pingAll();
+                          })
+                          .setNegativeButton("Batal", null)
+                          .show();
+              }
+
+              private void pingAll() {
+                  final int g = gen;
+                  final String[] hosts = new String[Online.SERVERS.length + 1];
+                  for (int i = 0; i < Online.SERVERS.length; i++) hosts[i] = Online.SERVERS[i].host;
+                  hosts[hosts.length - 1] = customHost();
+                  for (final String h : hosts) {
+                      if (h == null || h.isEmpty()) continue;
+                      pings.remove(h);
+                      new Thread(() -> {
+                          final int ms = Online.ping(h);
+                          ui.post(() -> {
+                              if (g != gen || isFinishing()) return;
+                              pings.put(h, ms);
+                              renderServers();
+                          });
+                      }, "t6-ping").start();
+                  }
+                  renderServers();
+              }
+
+              // ---------------------------------------------------------------- daftar room
+
+              private final Runnable lobbyTick = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (code != null || !resumed || isFinishing()) return;
+                      if (!lobbyBusy) {
+                          lobbyBusy = true;
+                          bg(tk -> Online.listOpen(tk, uid), r -> {
+                              lobbyBusy = false;
+                              renderRooms(r);
+                          });
+                      }
+                      ui.postDelayed(this, LOBBY_POLL_MS);
+                  }
+              };
+
+              @SuppressWarnings("unchecked")
+              private void renderRooms(Online.Result r) {
+                  if (roomsBox == null) return;
+                  refreshIso();
+                  if (!r.ok) {
+                      tvRoomsInfo.setText("Daftar room tidak bisa dimuat: " + r.error);
+                      tvRoomsInfo.setTextColor(Ui.RED);
+                      return;
+                  }
+                  List<Online.Room> list = (List<Online.Room>) r.value;
+                  roomsBox.removeAllViews();
+                  tvRoomsInfo.setTextColor(Ui.MUTED);
+                  tvRoomsInfo.setText(list.isEmpty() ? "Belum ada room terbuka. Buat room lalu bagikan kodenya ke temanmu."
+                          : list.size() + " room menunggu lawan:");
+                  int shown = 0;
+                  for (final Online.Room m : list) {
+                      if (shown++ >= 15) break;
+                      LinearLayout row = new LinearLayout(this);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      int pd = Ui.dp(this, 12);
+                      row.setPadding(pd, Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10));
+                      row.setBackground(Ui.round(Ui.hand() ? 0x66FFFFFF : Ui.SUNK, Ui.dp(this, 10), Ui.dp(this, 1), Ui.FAINT));
+                      LinearLayout tx = new LinearLayout(this);
+                      tx.setOrientation(LinearLayout.VERTICAL);
+                      tx.addView(Ui.label(this, m.hostName.isEmpty() ? "Pemain" : m.hostName, 15, Ui.TEXT, true));
+                      String sn = m.serverName.isEmpty() ? m.server : m.serverName;
+                      tx.addView(Ui.label(this, "Kode " + m.id + "  •  " + sn, 12, Ui.MUTED, false));
+                      row.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                      TextView j = Ui.button(this, "GABUNG", Ui.BLUE, Ui.ON_RED, 0);
+                      j.setTextSize(13);
+                      j.setOnClickListener(v -> join(m.id));
+                      row.addView(j);
+                      roomsBox.addView(row, Screen.mp(this, 6));
+                  }
+              }
+
+              // ---------------------------------------------------------------- buat / gabung
+
+              private boolean busy;
+
+              private void create(final boolean priv) {
+                  if (busy || needIso()) return;
+                  final String host = Online.selectedHost(prefs);
+                  final String sname = Online.nameOfHost(prefs, host);
+                  Integer pg = pings.get(host);
+                  if (pg != null && pg < 0) {
+                      Notif.warn(this, "Server tidak terjangkau", sname + " sedang offline. Pilih server lain.");
+                      return;
+                  }
+                  busy = true;
+                  Notif.info(this, "Membuat room...", "Server: " + sname);
+                  final String n = name;
+                  bg(tk -> Online.createRoom(tk, uid, n, host, sname, priv), r -> {
+                      busy = false;
+                      if (!r.ok) {
+                          Notif.err(this, "Gagal membuat room", r.error);
+                          return;
+                      }
+                      enterRoom((String) r.value, true, 0);
+                  });
+              }
+
+              private void joinCode() {
+                  String c = Online.cleanCode(etCode.getText().toString());
+                  if (c.isEmpty()) {
+                      Notif.warn(this, "Kode tidak valid", "Kode room terdiri dari 6 huruf/angka.");
+                      return;
+                  }
+                  join(c);
+              }
+
+              private void join(final String c) {
+                  if (busy || needIso()) return;
+                  busy = true;
+                  final String n = name;
+                  bg(tk -> Online.join(tk, uid, n, c), r -> {
+                      busy = false;
+                      if (!r.ok) {
+                          Notif.err(this, "Tidak bisa gabung", r.error);
+                          return;
+                      }
+                      Online.Room m = (Online.Room) r.value;
+                      enterRoom(m.id, false, m.match);
+                      Notif.ok(this, "Masuk room " + m.id, "Lawan: " + (m.hostName.isEmpty() ? "Pemain" : m.hostName) + ". Tekan SIAP kalau sudah siap.");
+                  });
+              }
+
+              // ------------------------------------------------------------------ ROOM
+
+              private void enterRoom(String c, boolean host, long match) {
+                  ui.removeCallbacks(lobbyTick);
+                  gen++;
+                  code = c;
+                  amHost = host;
+                  room = null;
+                  launchedMatch = match;
+                  lastBeat = System.currentTimeMillis();
+                  startPending = countingDown = leaving = false;
+                  buildRoomUi();
+                  ui.removeCallbacks(roomTick);
+                  ui.post(roomTick);
+              }
+
+              private void buildRoomUi() {
+                  LinearLayout root = new LinearLayout(this);
+                  ScrollView scroll = page(root);
+                  root.addView(header("ROOM", v -> confirmLeave()));
+
+                  LinearLayout cc = Screen.card(this);
+                  cc.setGravity(Gravity.CENTER_HORIZONTAL);
+                  TextView lbl = Ui.label(this, "KODE ROOM", 12, Ui.MUTED, true);
+                  lbl.setLetterSpacing(0.14f);
+                  lbl.setGravity(Gravity.CENTER);
+                  cc.addView(lbl, Screen.mp(this, 0));
+                  tvCode = Ui.title(this, code, 40, Ui.RED);
+                  tvCode.setGravity(Gravity.CENTER);
+                  tvCode.setLetterSpacing(0.18f);
+                  cc.addView(tvCode, Screen.mp(this, 2));
+                  TextView copy = Ui.label(this, "Salin kode", 13, Ui.BLUE, true);
+                  copy.setGravity(Gravity.CENTER);
+                  copy.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 4));
+                  copy.setOnClickListener(v -> copyCode());
+                  cc.addView(copy, Screen.mp(this, 2));
+                  tvServer = Ui.label(this, "", 13, Ui.MUTED, false);
+                  tvServer.setGravity(Gravity.CENTER);
+                  cc.addView(tvServer, Screen.mp(this, 6));
+                  Ui.tilt(cc, -0.5f);
+                  root.addView(cc, Screen.mp(this, 20));
+
+                  LinearLayout pc = Screen.card(this);
+                  pc.addView(LauncherActivity.section(this, "PEMAIN"));
+                  tvP1 = Ui.label(this, "", 17, Ui.TEXT, true);
+                  tvP1s = Ui.label(this, "", 13, Ui.MUTED, true);
+                  pc.addView(tvP1, Screen.mp(this, 10));
+                  pc.addView(tvP1s, Screen.mp(this, 2));
+                  TextView vs = Ui.title(this, "VS", 22, Ui.RED);
+                  vs.setGravity(Gravity.CENTER);
+                  pc.addView(vs, Screen.mp(this, 6));
+                  tvP2 = Ui.label(this, "", 17, Ui.TEXT, true);
+                  tvP2s = Ui.label(this, "", 13, Ui.MUTED, true);
+                  pc.addView(tvP2, Screen.mp(this, 6));
+                  pc.addView(tvP2s, Screen.mp(this, 2));
+                  root.addView(pc, Screen.mp(this, 14));
+
+                  tvStatus = Ui.label(this, "Menghubungkan ke room...", 15, Ui.TEXT, true);
+                  tvStatus.setGravity(Gravity.CENTER);
+                  root.addView(tvStatus, Screen.mp(this, 16));
+
+                  btnReady = Ui.button(this, "SIAP", Ui.RED, Ui.ON_RED, 0);
+                  btnReady.setTypeface(Ui.marker(this));
+                  btnReady.setTextSize(20);
+                  btnReady.setLetterSpacing(0.1f);
+                  btnReady.setMinHeight(Ui.dp(this, 58));
+                  btnReady.setOnClickListener(v -> toggleReady());
+                  root.addView(btnReady, Screen.mp(this, 12));
+
+                  resultCard = new LinearLayout(this);
+                  resultCard.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(resultCard, Screen.mp(this, 0));
+
+                  LinearLayout how = Screen.card(this);
+                  how.addView(LauncherActivity.section(this, "DI DALAM GAME"));
+                  how.addView(Ui.label(this, "1. Pilih NETWORK > BATTLE LOBBY di menu utama Tekken 6.\n"
+                          + "2. Tunggu nama lawan muncul di daftar (bisa beberapa detik), lalu pilih untuk menantang.\n"
+                          + "3. Lawan menerima tantangan, penantang mengatur ronde & waktu, lalu pilih karakter.\n"
+                          + "4. Setelah selesai, buka menu (tombol II) > KELUAR KE ROOM.\n\n"
+                          + "Nama kamu di Tekken 6: " + Online.pspNick(name), 13, Ui.TEXT, false), Screen.mp(this, 8));
+                  Ui.tilt(how, 0.3f);
+                  root.addView(how, Screen.mp(this, 18));
+
+                  TextView leave = Ui.button(this, "KELUAR ROOM", 0, Ui.RED, Ui.RED);
+                  leave.setOnClickListener(v -> confirmLeave());
+                  root.addView(leave, Screen.mp(this, 16));
+
+                  setContentView(scroll);
+                  renderRoom();
+              }
+
+              private void copyCode() {
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Kode room Tekken 6", code));
+                  Notif.ok(this, "Kode disalin", "Kirim kode " + code + " ke lawanmu.");
+              }
+
+              private final Runnable roomTick = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (code == null || isFinishing()) return;
+                      if (!roomBusy) {
+                          roomBusy = true;
+                          final String c = code;
+                          final boolean host = amHost;
+                          final boolean beat = System.currentTimeMillis() - lastBeat > BEAT_MS;
+                          if (beat) lastBeat = System.currentTimeMillis();
+                          bg(tk -> {
+                              if (beat) Online.heartbeat(tk, c, host, null);
+                              return Online.getRoom(tk, c);
+                          }, r -> {
+                              roomBusy = false;
+                              if (r.ok) onRoom((Online.Room) r.value);
+                              else if (tvStatus != null && !countingDown) {
+                                  tvStatus.setText("Koneksi bermasalah: " + r.error);
+                                  tvStatus.setTextColor(Ui.RED);
+                              }
+                          });
+                      }
+                      ui.postDelayed(this, ROOM_POLL_MS);
+                  }
+              };
+
+              private void onRoom(Online.Room m) {
+                  if (code == null || leaving) return;
+                  if (m == null) {
+                      backToLobby(amHost ? "Room ditutup" : "Room ditutup pemiliknya", amHost ? "Room sudah tidak ada." : "Silakan buat atau cari room lain.");
+                      return;
+                  }
+                  if (!amHost && !m.isGuest(uid)) {
+                      backToLobby("Keluar dari room", "Kamu sudah tidak terdaftar di room " + m.id + ".");
+                      return;
+                  }
+                  room = m;
+                  long now = Online.serverNow();
+                  boolean playing = "playing".equals(m.status);
+                  if (!inGame) {
+                      if (amHost && m.hasGuest() && now - m.guestSeen > (playing ? Online.STALE_PLAYING_MS : Online.STALE_MS)) {
+                          final String gName = m.guestName;
+                          bg(tk -> Online.clearGuest(tk, code), r -> {
+                              if (r.ok) Notif.warn(this, "Lawan keluar", (gName.isEmpty() ? "Lawan" : gName) + " sudah tidak aktif. Menunggu lawan baru.");
+                          });
+                      } else if (!amHost && now - m.hostSeen > (playing ? Online.STALE_PLAYING_MS : Online.STALE_MS)) {
+                          leaveRoomAsync(code, false);
+                          backToLobby("Pemilik room tidak aktif", "Room " + m.id + " ditinggalkan.");
+                          return;
+                      }
+                  }
+                  // pertandingan baru dimulai
+                  if (launchedMatch >= 0 && m.match > launchedMatch && !inGame && !countingDown) {
+                      launchedMatch = m.match;
+                      countdown(3);
+                  }
+                  // host: kedua pemain siap -> mulai
+                  if (amHost && m.hasGuest() && m.hostReady && m.guestReady && !startPending && !countingDown && !inGame) {
+                      startPending = true;
+                      final Online.Room snap = m;
+                      bg(tk -> Online.startMatch(tk, snap), r -> startPending = false);
+                  }
+                  renderRoom();
+              }
+
+              private void renderRoom() {
+                  if (tvP1 == null) return;
+                  Online.Room m = room;
+                  if (m == null) {
+                      tvP1.setText(amHost ? name + " (kamu)" : "...");
+                      tvP2.setText(amHost ? "Menunggu lawan..." : name + " (kamu)");
+                      tvP1s.setText("");
+                      tvP2s.setText("");
+                      tvServer.setText("");
+                      btnReady.setEnabled(false);
+                      btnReady.setAlpha(0.35f);
+                      return;
+                  }
+                  tvServer.setText("Server: " + (m.serverName.isEmpty() ? m.server : m.serverName) + "  (" + m.server + ")"
+                          + (m.priv ? "\nRoom privat: hanya bisa dimasuki dengan kode" : "\nRoom publik: terlihat di daftar ROOM TERBUKA"));
+                  tvP1.setText("P1  " + (m.hostName.isEmpty() ? "Pemain" : m.hostName) + (amHost ? " (kamu)" : ""));
+                  tvP1s.setText(m.hostReady ? "SIAP" : "Belum siap");
+                  tvP1s.setTextColor(m.hostReady ? Ui.OK : Ui.MUTED);
+                  if (m.hasGuest()) {
+                      tvP2.setText("P2  " + (m.guestName.isEmpty() ? "Pemain" : m.guestName) + (!amHost ? " (kamu)" : ""));
+                      tvP2s.setText(m.guestReady ? "SIAP" : "Belum siap");
+                      tvP2s.setTextColor(m.guestReady ? Ui.OK : Ui.MUTED);
+                  } else {
+                      tvP2.setText("Menunggu lawan...");
+                      tvP2s.setText("Bagikan kode " + m.id + " ke temanmu");
+                      tvP2s.setTextColor(Ui.MUTED);
+                  }
+                  boolean mine = amHost ? m.hostReady : m.guestReady;
+                  boolean can = m.hasGuest() && !countingDown && !inGame;
+                  btnReady.setEnabled(can);
+                  btnReady.setAlpha(can ? 1f : 0.35f);
+                  btnReady.setText(mine ? "BATAL SIAP" : "SIAP");
+                  if (!countingDown) {
+                      String st;
+                      if (!m.hasGuest()) st = "Menunggu lawan masuk ke room...";
+                      else if ("playing".equals(m.status)) st = "Pertandingan sedang berlangsung";
+                      else if (mine && !(amHost ? m.guestReady : m.hostReady)) st = "Menunggu lawan menekan SIAP...";
+                      else if (!mine && (amHost ? m.guestReady : m.hostReady)) st = "Lawan sudah siap. Tekan SIAP!";
+                      else if (mine) st = "Memulai pertandingan...";
+                      else st = "Tekan SIAP kalau sudah siap bertanding";
+                      tvStatus.setText(st);
+                      tvStatus.setTextColor(Ui.TEXT);
+                  }
+              }
+
+              private void toggleReady() {
+                  final Online.Room m = room;
+                  if (m == null || !m.hasGuest()) return;
+                  if (needIso()) return;
+                  final boolean mine = amHost ? m.hostReady : m.guestReady;
+                  final boolean host = amHost;
+                  final String c = code;
+                  if (amHost) m.hostReady = !mine;
+                  else m.guestReady = !mine;
+                  renderRoom();
+                  lastBeat = System.currentTimeMillis();
+                  bg(tk -> Online.heartbeat(tk, c, host, !mine), r -> {
+                      if (!r.ok) Notif.err(this, "Gagal mengubah status", r.error);
+                  });
+              }
+
+              private void countdown(final int n) {
+                  countingDown = true;
+                  if (resultCard != null) resultCard.removeAllViews();
+                  if (tvStatus != null) {
+                      tvStatus.setText(n > 0 ? "Pertandingan dimulai dalam " + n + "..." : "Membuka Tekken 6...");
+                      tvStatus.setTextColor(Ui.RED);
+                  }
+                  renderRoomButtons();
+                  if (n > 0) {
+                      ui.postDelayed(() -> {
+                          if (code != null && !isFinishing()) countdown(n - 1);
+                      }, 1000);
+                  } else {
+                      launchMatch();
+                  }
+              }
+
+              private void renderRoomButtons() {
+                  if (btnReady == null) return;
+                  btnReady.setEnabled(false);
+                  btnReady.setAlpha(0.35f);
+              }
+
+              private void launchMatch() {
+                  countingDown = false;
+                  Online.Room m = room;
+                  Uri iso = LauncherActivity.savedIso(this);
+                  if (m == null || iso == null) {
+                      Notif.err(this, "Game tidak bisa dibuka", "File ISO/CSO Tekken 6 tidak ditemukan. Pilih ulang di menu utama.");
+                      renderRoom();
+                      return;
+                  }
+                  try {
+                      inGame = true;
+                      LauncherActivity.launch(this, iso, Online.iniFor(m.server, name, uid), true);
+                  } catch (Exception e) {
+                      inGame = false;
+                      Notif.err(this, "Gagal memulai game", String.valueOf(e.getMessage()));
+                      renderRoom();
+                  }
+              }
+
+              private void showResultAsk() {
+                  if (resultCard == null) return;
+                  resultCard.removeAllViews();
+                  LinearLayout c = Screen.card(this);
+                  c.addView(LauncherActivity.section(this, "HASIL PERTANDINGAN"));
+                  c.addView(Ui.label(this, "Bagaimana hasilnya? Catat supaya rekormu bertambah. Lalu tekan SIAP lagi untuk ronde berikutnya.",
+                          13, Ui.MUTED, false), Screen.mp(this, 8));
+                  LinearLayout row = new LinearLayout(this);
+                  TextView win = Ui.button(this, "MENANG", Ui.OK, Ui.ON_RED, 0);
+                  TextView lose = Ui.button(this, "KALAH", Ui.SOFT, Ui.TEXT, 0);
+                  TextView skip = Ui.button(this, "LEWATI", 0, Ui.MUTED, Ui.FAINT);
+                  win.setOnClickListener(v -> {
+                      resultCard.removeAllViews();
+                      savePlayer(true);
+                  });
+                  lose.setOnClickListener(v -> {
+                      resultCard.removeAllViews();
+                      savePlayer(false);
+                  });
+                  skip.setOnClickListener(v -> resultCard.removeAllViews());
+                  int gap = Ui.dp(this, 8);
+                  LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  LinearLayout.LayoutParams d = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  b.leftMargin = gap;
+                  d.leftMargin = gap;
+                  row.addView(win, a);
+                  row.addView(lose, b);
+                  row.addView(skip, d);
+                  c.addView(row, Screen.mp(this, 12));
+                  resultCard.addView(c, Screen.mp(this, 14));
+              }
+
+              // ------------------------------------------------------------------ keluar room
+
+              private void confirmLeave() {
+                  if (code == null) {
+                      finish();
+                      return;
+                  }
+                  @SuppressWarnings("deprecation")
+                  int th = Theme.cur.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT;
+                  new AlertDialog.Builder(this, th)
+                          .setTitle("Keluar dari room?")
+                          .setMessage(amHost ? "Room akan ditutup dan lawanmu ikut keluar." : "Kamu akan keluar dari room " + code + ".")
+                          .setPositiveButton("Keluar", (d, w) -> {
+                              leaveRoomAsync(code, amHost);
+                              backToLobby(null, null);
+                          })
+                          .setNegativeButton("Batal", null)
+                          .show();
+              }
+
+              private void leaveRoomAsync(final String c, final boolean host) {
+                  leaving = true;
+                  try {
+                      net.execute(() -> {
+                          String tk = Auth.token();
+                          if (tk == null) return;
+                          if (host) Online.deleteRoom(tk, c);
+                          else Online.clearGuest(tk, c);
+                      });
+                  } catch (Exception ignored) {
+                      // executor sudah mati
+                  }
+              }
+
+              private void backToLobby(String title, String msg) {
+                  ui.removeCallbacks(roomTick);
+                  code = null;
+                  room = null;
+                  inGame = countingDown = startPending = roomBusy = false;
+                  leaving = false;
+                  showLobby();
+                  if (title != null) Notif.warn(this, title, msg);
+              }
+          }
+          T6_MULTIPLAYERACTIVITY_EOF
+
 
           mkdir -p _t6tools
           cat > _t6tools/patch_manifest.py <<'T6_PATCH_MANIFEST_EOF'
@@ -8982,6 +10501,7 @@ jobs:
               ("UpdateActivity", {a("launchMode"): "singleTop"}),
               ("AdminActivity", {}),
               ("ProfileActivity", {}),
+              ("MultiplayerActivity", {}),
           )):
               attrs = {
                   a("name"): "com.tekken6.launcher." + cls,
@@ -9356,6 +10876,28 @@ jobs:
                 allow delete: if isAdmin();
               }
 
+              // 1VS1 ONLINE (V1.0.5): room pertandingan. Host membuat, satu tamu boleh mengisi slot kosong.
+              match /mp_rooms/{room} {
+                allow read: if signedIn();
+                allow create: if signedIn() && room.size() <= 12
+                  && request.resource.data.host_uid == request.auth.uid
+                  && request.resource.data.guest_uid == ''
+                  && request.resource.data.size() <= 20;
+                allow update: if signedIn()
+                  && request.resource.data.host_uid == resource.data.host_uid
+                  && request.resource.data.size() <= 20
+                  && (request.auth.uid == resource.data.host_uid
+                    || request.auth.uid == resource.data.guest_uid
+                    || (resource.data.guest_uid == '' && request.resource.data.guest_uid == request.auth.uid));
+                allow delete: if signedIn() && (request.auth.uid == resource.data.host_uid || isAdmin());
+              }
+
+              // 1VS1 ONLINE (V1.0.5): rekor menang/kalah per akun, hanya pemilik akun yang menulis
+              match /mp_players/{uid} {
+                allow read: if signedIn();
+                allow write: if signedIn() && request.auth.uid == uid && request.resource.data.size() <= 10;
+              }
+
               // Application Update: semua boleh membaca & mengunduh, hanya admin yang menerbitkan / menghapus
               match /app_updates/{id} {
                 allow read: if true;
@@ -9418,7 +10960,7 @@ jobs:
           python3 _t6tools/patch_toast.py ppsspp/android/src/org/ppsspp/ppsspp/PpssppActivity.java
           grep -q "T6OSD" ppsspp/Common/System/OSD.cpp || { echo "::error::Patch OSD gagal"; exit 1; }
           grep -q "com.tekken6.launcher.Notif.fromNative" ppsspp/android/src/org/ppsspp/ppsspp/PpssppActivity.java || { echo "::error::Patch toast gagal"; exit 1; }
-          for A in CommunityActivity LoginActivity UpdateActivity AdminActivity ProfileActivity; do
+          for A in CommunityActivity LoginActivity UpdateActivity AdminActivity ProfileActivity MultiplayerActivity; do
             grep -q "com.tekken6.launcher.$A" ppsspp/android/AndroidManifest.xml || { echo "::error::$A tidak ada di manifest"; exit 1; }
           done
           grep -q "REQUEST_INSTALL_PACKAGES" ppsspp/android/AndroidManifest.xml || { echo "::error::Izin pasang update tidak ada"; exit 1; }
@@ -9501,4 +11043,4 @@ jobs:
           gh release create "$TAG" dist/Tekken6-Launcher.apk \
             --target "$GITHUB_SHA" \
             --title "Tekken 6 Launcher V${APP_VERSION} #${GITHUB_RUN_NUMBER}" \
-            --notes "APK launcher Tekken 6 V${APP_VERSION} (core emulasi PPSSPP ${PPSSPP_TAG}) - Made by Wappykuy. Baru di V1.0.4: layar loading & sambutan, menu Profil (ganti username), username terbaru di chat global. Fitur: menu TEKKEN6 MOBILE COMMUNITY (chat global, login username/password atau Google), Application Update, panel admin, data tersimpan di Firebase. Unduh Tekken6-Launcher.apk di bawah, lalu pasang di HP. File game (ISO/CSO) harus kamu sediakan sendiri."
+            --notes "APK launcher Tekken 6 V${APP_VERSION} (core emulasi PPSSPP ${PPSSPP_TAG}) - Made by Wappykuy. Baru di V1.0.5: mode 1VS1 ONLINE (wajib login; room publik/privat, kode room, server relay, rekor menang/kalah). Wajib publish ulang Firestore Rules terbaru. Fitur: menu TEKKEN6 MOBILE COMMUNITY (chat global, login username/password atau Google), Application Update, panel admin, data tersimpan di Firebase. Unduh Tekken6-Launcher.apk di bawah, lalu pasang di HP. File game (ISO/CSO) harus kamu sediakan sendiri."
