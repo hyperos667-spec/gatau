@@ -10591,7 +10591,7 @@ jobs:
           # stiker stabilo kuning, sarung tinju merah dengan arsiran tinta & bayangan coretan.
           src = open(sys.argv[1], encoding="utf-8").read()
           out = sys.argv[2]
-          m = re.search(r"static final String\[\] FIST = \{(.*?)\n    \};", src, re.S)
+          m = re.search(r"static final String\[\] FIST = \{(.*?)\n[ \t]*\};", src, re.S)
           layers = re.findall(r'"([FSD]\|[^"]+)"', m.group(1))
 
           rnd = random.Random(6)
